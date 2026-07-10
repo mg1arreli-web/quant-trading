@@ -17,13 +17,13 @@ jobs:
       - name: Install uv
         run: python -m pip install --upgrade uv
       - name: Install locked dependencies
-        run: uv sync --extra legacy --extra dev --frozen
+        run: uv sync --extra legacy --extra dev --frozen --no-editable
       - name: Lint
-        run: uv run ruff check .
+        run: .venv/bin/ruff check .
       - name: Static type check (V1.1 core)
-        run: uv run mypy src
+        run: .venv/bin/mypy src
       - name: Test V1.1 safety core and legacy regression suite
-        run: uv run pytest tests/ -v --tb=short --cov=src/quant_trading --cov-report=term-missing --cov-fail-under=85
+        run: .venv/bin/pytest tests/ -v --tb=short --cov=src/quant_trading --cov-report=term-missing --cov-fail-under=85
       - name: Verify no broker-submission code path remains
         run: |
           if rg -n 'requests\.post|/v2/orders|TradingClient' --glob '*.py' src broker live_trader.py daemon.py main.py; then
@@ -31,7 +31,7 @@ jobs:
             exit 1
           fi
       - name: Build wheel
-        run: uv run python -m build --wheel
+        run: .venv/bin/python -m build --wheel
 
   docker:
     runs-on: ubuntu-latest

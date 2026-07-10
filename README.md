@@ -32,16 +32,16 @@ The project uses Python **3.12** and a committed `uv.lock` file.
 
 ```bash
 python -m pip install uv
-uv sync --extra legacy --extra dev --frozen
+uv sync --extra legacy --extra dev --frozen --no-editable
 ```
 
 Run all quality gates:
 
 ```bash
-uv run ruff check .
-uv run mypy src
-uv run pytest tests/ -v --cov=src/quant_trading --cov-report=term-missing
-uv run python -m build --wheel
+.venv/bin/ruff check .
+.venv/bin/mypy src
+.venv/bin/pytest tests/ -v --cov=src/quant_trading --cov-report=term-missing
+.venv/bin/python -m build --wheel
 ```
 
 ### Backtest a local daily-bar CSV
@@ -55,8 +55,8 @@ session,symbol,open,close,volume,available_at
 `available_at` must be timezone-aware and no later than the decision time; data that arrives after the decision is rejected.
 
 ```bash
-uv run quant backtest --bars path/to/bars.csv --strategy equal-weight
-uv run quant backtest --bars path/to/bars.csv --strategy momentum
+.venv/bin/quant backtest --bars path/to/bars.csv --strategy equal-weight
+.venv/bin/quant backtest --bars path/to/bars.csv --strategy momentum
 ```
 
 ### Ingest read-only historical bars from Alpaca
@@ -66,7 +66,7 @@ uv run quant backtest --bars path/to/bars.csv --strategy momentum
 ```bash
 export ALPACA_API_KEY="..."
 export ALPACA_API_SECRET="..."
-uv run quant ingest \
+.venv/bin/quant ingest \
   --symbols AAPL MSFT NVDA GOOGL AMZN META TSLA \
   --start 2025-01-01 \
   --end 2026-01-01 \
@@ -78,7 +78,7 @@ uv run quant ingest \
 After `ingest` has written a catalog version, create a plan without producing any order intent:
 
 ```bash
-uv run quant plan \
+.venv/bin/quant plan \
   --dataset alpaca_daily_iex_all_eod \
   --data-version alpaca-iex-all-2026-01-01 \
   --market-date 2026-01-02 \
@@ -90,14 +90,14 @@ uv run quant plan \
 This records a plan and order intents in a local SQLite ledger. It never calls a broker submission endpoint.
 
 ```bash
-uv run quant dry-run \
+.venv/bin/quant dry-run \
   --bars path/to/bars.csv \
   --market-date 2026-01-06 \
   --symbols AAPL MSFT NVDA GOOGL AMZN META TSLA \
   --prices 210 450 180 200 230 730 440 \
   --account-equity 100000
 
-uv run quant ledger
+.venv/bin/quant ledger
 ```
 
 ## V1.1 safety invariants

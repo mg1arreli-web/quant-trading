@@ -5,7 +5,7 @@ WORKDIR /app
 COPY pyproject.toml uv.lock LICENSE ./
 COPY src ./src
 
-RUN pip install --no-cache-dir uv && uv sync --frozen --no-dev
+RUN pip install --no-cache-dir uv && uv sync --frozen --no-dev --no-editable
 
 ENV PATH="/app/.venv/bin:${PATH}"
 
