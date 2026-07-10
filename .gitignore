@@ -10,3 +10,10 @@ all_commits.txt
 *.egg-info/
 dist/
 build/
+
+# V1.1 local environments and audit data
+.venv/
+data/
+*.sqlite3
+*.parquet
+.coverage

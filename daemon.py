@@ -1,49 +1,20 @@
+"""Retired legacy scheduler entry point.
+
+V1.1 deliberately does not run an automated daemon. The former implementation
+submitted broker orders through a legacy path that is now disabled. Future
+scheduling will be added only after data, replay, dry-run, and reconciliation
+checks are complete.
 """
-Quant Trading Daemon — Production entry point.
-Schedules the daily live trading cycle using APScheduler with timezone awareness.
-Handles graceful shutdown on SIGTERM/SIGINT.
-"""
-import logging
-import signal
 
-from apscheduler.schedulers.blocking import BlockingScheduler
-
-from config.logging_config import setup_logging
-from config.settings import SCHEDULE_TIME, SCHEDULE_TIMEZONE
-from live_trader import run_daily_cycle
-
-setup_logging()
-logger = logging.getLogger(__name__)
-
-scheduler = BlockingScheduler(timezone=SCHEDULE_TIMEZONE)
+from __future__ import annotations
 
 
-def job():
-    logger.info("--- Triggering daily live cycle ---")
-    try:
-        run_daily_cycle()
-    except Exception as e:
-        logger.error(f"Error in daily cycle: {e}", exc_info=True)
-    logger.info("--- Daily live cycle finished ---")
+def main() -> None:
+    raise RuntimeError(
+        "The legacy daemon is disabled during the V1.1 safety migration. "
+        "Use `quant backtest` or `quant dry-run`; no automatic broker execution is available."
+    )
 
 
-def graceful_shutdown(signum, frame):
-    sig_name = signal.Signals(signum).name
-    logger.info(f"Received {sig_name}. Shutting down gracefully...")
-    scheduler.shutdown(wait=False)
-
-
-# Register signal handlers
-signal.signal(signal.SIGTERM, graceful_shutdown)
-signal.signal(signal.SIGINT, graceful_shutdown)
-
-# Run once immediately on startup
-logger.info("Starting Quant Trading Daemon...")
-job()
-
-# Schedule daily at market open (ET)
-hour, minute = SCHEDULE_TIME.split(":")
-scheduler.add_job(job, "cron", hour=int(hour), minute=int(minute))
-
-logger.info(f"Daemon scheduled at {SCHEDULE_TIME} {SCHEDULE_TIMEZONE}. Waiting...")
-scheduler.start()
+if __name__ == "__main__":
+    main()

@@ -1,27 +1,13 @@
-FROM python:3.10-slim
+FROM python:3.12-slim
 
 WORKDIR /app
 
-# Install system deps for numba/scipy
-RUN apt-get update && apt-get install -y --no-install-recommends gcc && \
-    rm -rf /var/lib/apt/lists/*
+COPY pyproject.toml uv.lock README.md LICENSE ./
+COPY src ./src
 
-# Install Python deps first (layer caching)
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir uv && uv sync --frozen --no-dev
 
-# Copy application code
-COPY . .
+ENV PATH="/app/.venv/bin:${PATH}"
 
-# Set PYTHONPATH so modules resolve correctly
-ENV PYTHONPATH=/app
-
-# Create non-root user
-RUN useradd -m appuser
-USER appuser
-
-# Health check
-HEALTHCHECK --interval=60s --timeout=10s --retries=3 \
-    CMD python -c "import sys; sys.exit(0)"
-
-CMD ["python", "daemon.py"]
+# V1.1 deliberately starts no scheduler and submits no orders.
+CMD ["quant", "--help"]

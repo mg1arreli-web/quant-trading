@@ -2,6 +2,7 @@
 Alpaca Execution Agent — interfaces with Alpaca Paper/Live Trading API.
 Includes TTL caching, TWAP execution, and tenacity retries.
 """
+
 import logging
 import os
 import time
@@ -14,7 +15,6 @@ from tenacity import retry, stop_after_attempt, wait_exponential
 from config.settings import (
     CACHE_TTL,
     DEFAULT_PRICE_FALLBACK,
-    TWAP_THRESHOLD,
 )
 
 load_dotenv()
@@ -23,13 +23,13 @@ logger = logging.getLogger(__name__)
 
 class AlpacaExecutionAgent:
     def __init__(self, api_key: str | None = None, api_secret: str | None = None) -> None:
-        self.api_key = api_key or os.getenv('ALPACA_API_KEY')
-        self.api_secret = api_secret or os.getenv('ALPACA_API_SECRET')
-        self.base_url = 'https://paper-api.alpaca.markets'
+        self.api_key = api_key or os.getenv("ALPACA_API_KEY")
+        self.api_secret = api_secret or os.getenv("ALPACA_API_SECRET")
+        self.base_url = "https://paper-api.alpaca.markets"
         self.headers: dict[str, Any] = {
-            'APCA-API-KEY-ID': self.api_key,
-            'APCA-API-SECRET-KEY': self.api_secret,
-            'Content-Type': 'application/json',
+            "APCA-API-KEY-ID": self.api_key,
+            "APCA-API-SECRET-KEY": self.api_secret,
+            "Content-Type": "application/json",
         }
 
         self.current_holdings: dict[str, int] = {}
@@ -42,10 +42,11 @@ class AlpacaExecutionAgent:
             data_url = f"https://data.alpaca.markets/v2/stocks/{symbol}/trades/latest"
             response = requests.get(data_url, headers=self.headers, verify=True, timeout=10)
             if response.status_code == 200:
-                return float(response.json()['trade']['p'])
+                return float(response.json()["trade"]["p"])
             else:
                 import yfinance as yf
-                return float(yf.Ticker(symbol).fast_info['lastPrice'])
+
+                return float(yf.Ticker(symbol).fast_info["lastPrice"])
         except Exception as e:
             logger.warning(f"Failed to get price for {symbol}: {e}")
             return DEFAULT_PRICE_FALLBACK
@@ -63,10 +64,12 @@ class AlpacaExecutionAgent:
         try:
             response = requests.get(
                 f"{self.base_url}/v2/account",
-                headers=self.headers, verify=True, timeout=10,
+                headers=self.headers,
+                verify=True,
+                timeout=10,
             )
             if response.status_code == 200:
-                val = float(response.json()['portfolio_value'])
+                val = float(response.json()["portfolio_value"])
             else:
                 logger.warning(f"Account API returned {response.status_code}: {response.text}")
         except requests.RequestException as e:
@@ -88,11 +91,13 @@ class AlpacaExecutionAgent:
         try:
             response = requests.get(
                 f"{self.base_url}/v2/positions",
-                headers=self.headers, verify=True, timeout=10,
+                headers=self.headers,
+                verify=True,
+                timeout=10,
             )
             if response.status_code == 200:
                 positions = response.json()
-                self.current_holdings = {str(p['symbol']): int(p['qty']) for p in positions}
+                self.current_holdings = {str(p["symbol"]): int(p["qty"]) for p in positions}
                 ret_holdings = self.current_holdings
             else:
                 logger.warning(f"Positions API returned {response.status_code}: {response.text}")
@@ -120,56 +125,12 @@ class AlpacaExecutionAgent:
         weights_dict: dict[str, float],
         prices_dict: dict[str, float] | None = None,
     ) -> list[dict[str, Any]]:
-        """Execute orders to match target portfolio weights."""
-        total_portfolio_value = self.get_account_value()
-        self.sync_holdings()
-        orders: list[dict[str, Any]] = []
+        """Legacy order path intentionally disabled during the V1.1 safety migration.
 
-        for symbol, target_weight in weights_dict.items():
-            if prices_dict and symbol in prices_dict:
-                current_price = prices_dict[symbol]
-            else:
-                current_price = self.get_current_price(symbol)
-
-            target_value = target_weight * total_portfolio_value
-            target_shares = int(target_value / current_price)
-
-            current_shares = self.current_holdings.get(symbol, 0)
-            diff_shares = target_shares - current_shares
-
-            if diff_shares == 0:
-                continue
-
-            side = 'buy' if diff_shares > 0 else 'sell'
-            qty = abs(diff_shares)
-
-            if qty > TWAP_THRESHOLD:
-                self.execute_twap(symbol, qty, side)
-
-            order_payload = {
-                "symbol": symbol,
-                "qty": qty,
-                "side": side,
-                "type": "market",
-                "time_in_force": "day",
-            }
-
-            try:
-                response = requests.post(
-                    f"{self.base_url}/v2/orders",
-                    headers=self.headers,
-                    json=order_payload,
-                    verify=True,
-                    timeout=10,
-                )
-
-                if response.status_code in [200, 201]:
-                    logger.info(f"Order successful for {symbol}: {side} {qty}")
-                else:
-                    logger.error(f"Order failed for {symbol}: {response.status_code} - {response.text}")
-            except requests.RequestException as e:
-                logger.error(f"Order request failed for {symbol}: {e}")
-
-            orders.append(order_payload)
-
-        return orders
+        The new ``quant_trading`` package can create dry-run intents only. This
+        method remains in the tree for historical reference but may not submit an
+        Alpaca order until a separately reviewed paper-execution phase exists.
+        """
+        raise RuntimeError(
+            "Legacy order submission is disabled. Use `quant dry-run`; V1.1 cannot submit broker orders."
+        )
