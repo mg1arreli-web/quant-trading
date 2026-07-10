@@ -44,3 +44,21 @@ def test_momentum_requires_sufficient_history() -> None:
     history = pd.DataFrame({"session": [pd.Timestamp("2026-01-01", tz="UTC")], "symbol": ["AAPL"], "close": [10]})
     with pytest.raises(DataValidationError, match="insufficient"):
         momentum_shadow_weights(history, lookback=2, gross_exposure=Decimal("0.60"))
+
+
+def test_momentum_shadow_applies_optional_per_name_cap() -> None:
+    history = pd.DataFrame(
+        {
+            "session": pd.date_range("2026-01-01", periods=4, tz="UTC").repeat(2),
+            "symbol": ["AAPL", "MSFT"] * 4,
+            "close": [10, 10, 11, 9, 12, 8, 13, 7],
+        }
+    )
+    weights = momentum_shadow_weights(
+        history,
+        lookback=3,
+        gross_exposure=Decimal("0.60"),
+        max_single_name_weight=Decimal("0.20"),
+    )
+
+    assert weights == {"AAPL": Decimal("0.20")}

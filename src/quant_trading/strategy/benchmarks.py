@@ -17,7 +17,12 @@ def equal_weight(symbols: list[str], gross_exposure: Decimal) -> dict[str, Decim
     return {symbol: per_symbol for symbol in sorted(symbols)}
 
 
-def momentum_shadow_weights(history: pd.DataFrame, lookback: int, gross_exposure: Decimal) -> dict[str, Decimal]:
+def momentum_shadow_weights(
+    history: pd.DataFrame,
+    lookback: int,
+    gross_exposure: Decimal,
+    max_single_name_weight: Decimal | None = None,
+) -> dict[str, Decimal]:
     """Compute long-only cross-sectional risk-adjusted momentum weights.
 
     This function is deliberately a *shadow* signal generator. It has no broker access.
@@ -36,4 +41,7 @@ def momentum_shadow_weights(history: pd.DataFrame, lookback: int, gross_exposure
     if positive.empty or float(positive.sum()) <= 0:
         return {}
     normalized = positive / positive.sum()
-    return {symbol: gross_exposure * Decimal(str(weight)) for symbol, weight in normalized.items()}
+    raw_weights = {symbol: gross_exposure * Decimal(str(weight)) for symbol, weight in normalized.items()}
+    if max_single_name_weight is None:
+        return raw_weights
+    return {symbol: min(weight, max_single_name_weight) for symbol, weight in raw_weights.items()}

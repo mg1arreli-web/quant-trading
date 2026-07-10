@@ -29,10 +29,17 @@ def _attainable_gross(symbols: list[str], settings: Settings) -> Decimal:
     return min(settings.max_gross_exposure, settings.max_single_name_weight * Decimal(len(symbols)))
 
 
-def _strategy(name: str, gross: Decimal) -> WeightFunction:
+def _strategy(name: str, settings: Settings) -> WeightFunction:
     if name == "equal-weight":
-        return lambda history: equal_weight(sorted(history["symbol"].unique()), gross)
-    return lambda history: momentum_shadow_weights(history, lookback=20, gross_exposure=gross)
+        return lambda history: equal_weight(
+            sorted(history["symbol"].unique()), _attainable_gross(sorted(history["symbol"].unique()), settings)
+        )
+    return lambda history: momentum_shadow_weights(
+        history,
+        lookback=20,
+        gross_exposure=settings.max_gross_exposure,
+        max_single_name_weight=settings.max_single_name_weight,
+    )
 
 
 def backtest_command(args: argparse.Namespace) -> int:
@@ -42,7 +49,7 @@ def backtest_command(args: argparse.Namespace) -> int:
         slippage_bps=settings.slippage_bps,
         commission_per_share=settings.commission_per_share,
         commission_minimum=settings.commission_minimum,
-    ).run(bars, _strategy(args.strategy, settings.max_gross_exposure))
+    ).run(bars, _strategy(args.strategy, settings))
     print(result.equity_curve.to_csv())
     return 0
 
@@ -92,7 +99,12 @@ def plan_command(args: argparse.Namespace) -> int:
         weights = equal_weight(symbols, gross)
     else:
         try:
-            weights = momentum_shadow_weights(bars, lookback=args.lookback, gross_exposure=gross)
+            weights = momentum_shadow_weights(
+                bars,
+                lookback=args.lookback,
+                gross_exposure=gross,
+                max_single_name_weight=settings.max_single_name_weight,
+            )
         except InsufficientHistoryError:
             weights = {}
     decision_ts = default_decision_timestamp(market_date)
