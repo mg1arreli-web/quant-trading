@@ -23,7 +23,13 @@ jobs:
       - name: Static type check (V1.1 core)
         run: uv run mypy src
       - name: Test V1.1 safety core and legacy regression suite
-        run: uv run pytest tests/ -v --tb=short --cov=src/quant_trading --cov-report=term-missing
+        run: uv run pytest tests/ -v --tb=short --cov=src/quant_trading --cov-report=term-missing --cov-fail-under=85
+      - name: Verify no broker-submission code path remains
+        run: |
+          if rg -n 'requests\.post|/v2/orders|TradingClient' --glob '*.py' src broker live_trader.py daemon.py main.py; then
+            echo "Unexpected broker submission path found"
+            exit 1
+          fi
       - name: Build wheel
         run: uv run python -m build --wheel
 
