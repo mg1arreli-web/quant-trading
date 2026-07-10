@@ -5,7 +5,7 @@ venv/
 *.cache
 .mypy_cache/
 .pytest_cache/
-data/system_state.json
+/data/system_state.json
 all_commits.txt
 *.egg-info/
 dist/
@@ -13,7 +13,7 @@ build/
 
 # V1.1 local environments and audit data
 .venv/
-data/
+/data/
 *.sqlite3
 *.parquet
 .coverage
