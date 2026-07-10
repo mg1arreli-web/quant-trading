@@ -18,7 +18,7 @@ broker execution.
 | Design | [`SAFETY_CORE_V1_2_PLAN.md`](SAFETY_CORE_V1_2_PLAN.md) | Retained the no-submission boundary and content-addressed evidence model. |
 | Design/code review | Three independent review lenses | Found identity, intent, bootstrap, data, scanner, lock, CI, and replay-evidence gaps. |
 | Implement | V1.2 source and regression suite | Added fail-closed fixes at the data, approval, ledger, adapter, CI, and backtest boundaries. |
-| Validate | 164 tests, coverage 90.04%, lint, strict types, audit, wheel smoke | Passed locally. Docker is unavailable on this workstation; the remote Docker gate remains required. |
+| Validate | 164 tests, coverage 90.04%, lint, strict types, audit, wheel smoke | Passed locally and in PR Actions run `29121748661`, including Docker. |
 | Backtest | [`BACKTEST_EVIDENCE_V1_2.md`](BACKTEST_EVIDENCE_V1_2.md) and its generator | Deterministic seven-symbol synthetic replay reproduced with explicit hashes and limitations. |
 | Retrospect | Global `agent-driven-project-loop` skill | Retained mechanical checks and an optional pre-push template; did not install a repository hook automatically. |
 
@@ -59,7 +59,7 @@ broker execution.
   static ticker history into point-in-time, survivorship-free data.
 - A static scanner is a regression guard, not a proof against a malicious interpreter, dependency, or
   intentionally obfuscated source change.
-- Docker validation requires a Docker-capable runner. The branch's GitHub Actions Docker job is the
-  authoritative remaining container check after push.
+- Docker is unavailable on this workstation; GitHub Actions run `29121748661` passed the authoritative
+  remote container build and no-daemon smoke. Future changes still require that gate.
 - The next gated stage is paper-account **read-only** snapshot and reconciliation replay. Broker order
   submission, schedulers, cloud/VPS, paid data, and real capital remain out of scope.
