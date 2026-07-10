@@ -58,6 +58,8 @@ addopts = "-v --tb=short"
 [tool.mypy]
 python_version = "3.12"
 files = ["src"]
+mypy_path = ["src"]
+explicit_package_bases = true
 strict = true
 warn_unused_configs = true
 
