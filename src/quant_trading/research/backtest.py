@@ -58,12 +58,40 @@ class DailyEventBacktester:
                     tzinfo=ZoneInfo("America/New_York"),
                 ).astimezone(timezone.utc)
             )
+            opens = {symbol: Decimal(str(day_rows.loc[symbol, "open"])) for symbol in day_rows.index}
+            closes = {symbol: Decimal(str(day_rows.loc[symbol, "close"])) for symbol in day_rows.index}
+            marked_holdings = (holdings.get(symbol, Decimal("0")) * opens[symbol] for symbol in opens)
+            pretrade_value = cash + sum(marked_holdings, Decimal("0"))
             history = checked[checked["session"] <= previous_session]
             visible_history = visible_as_of(history, decision_ts.to_pydatetime())
             try:
                 weights = strategy(visible_history)
             except InsufficientHistoryError:
-                weights = {}
+                # A valid warm-up period means no rebalance—not an implicit liquidation.
+                weights_by_session[execution_session] = {}
+                missing_close = set(holdings).difference(closes)
+                if missing_close:
+                    raise DataValidationError(f"cannot mark holdings to market: {sorted(missing_close)}")
+                end_value = cash + sum(
+                    (quantity * closes[symbol] for symbol, quantity in holdings.items()), Decimal("0")
+                )
+                current_gross = (
+                    sum((quantity * opens[symbol] for symbol, quantity in holdings.items()), Decimal("0"))
+                    / pretrade_value
+                    if pretrade_value > 0
+                    else Decimal("0")
+                )
+                rows.append(
+                    {
+                        "execution_session": execution_session,
+                        "decision_session": previous_session,
+                        "portfolio_value": float(end_value),
+                        "cash": float(cash),
+                        "gross_exposure": float(current_gross),
+                        "transaction_costs": 0.0,
+                    }
+                )
+                continue
             weights_by_session[execution_session] = weights
 
             if any(symbol not in day_rows.index for symbol in weights):
@@ -72,10 +100,6 @@ class DailyEventBacktester:
             if gross > Decimal("1"):
                 raise DataValidationError("strategy requested leveraged gross exposure")
 
-            opens = {symbol: Decimal(str(day_rows.loc[symbol, "open"])) for symbol in day_rows.index}
-            closes = {symbol: Decimal(str(day_rows.loc[symbol, "close"])) for symbol in day_rows.index}
-            marked_holdings = (holdings.get(symbol, Decimal("0")) * opens[symbol] for symbol in opens)
-            pretrade_value = cash + sum(marked_holdings, Decimal("0"))
             target_holdings = {
                 symbol: (pretrade_value * weight / opens[symbol]) if weight > 0 else Decimal("0")
                 for symbol, weight in weights.items()

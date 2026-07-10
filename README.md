@@ -31,6 +31,7 @@ The prior prototype mixed a custom backtest, direct HTTP broker execution, live-
 The project uses Python **3.12** and a committed `uv.lock` file.
 
 ```bash
+python -m pip install uv
 uv sync --extra legacy --extra dev --frozen
 ```
 

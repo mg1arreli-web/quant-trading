@@ -9,7 +9,7 @@ from uuid import UUID
 
 from ..config import Settings
 from ..domain import ExecutionPlan, OrderIntent
-from ..errors import OrderSubmissionDisabled
+from ..errors import OrderSubmissionDisabled, SafetyViolation
 
 
 class AlpacaDryRunAdapter:
@@ -19,8 +19,14 @@ class AlpacaDryRunAdapter:
         self.settings = settings
 
     @staticmethod
-    def client_order_id(plan_id: UUID, symbol: str, side: str, quantity: Decimal) -> str:
-        seed = f"{plan_id}:{symbol}:{side}:{quantity.normalize()}".encode()
+    def client_order_id(plan_id: UUID, symbol: str) -> str:
+        """Return one idempotency key for one plan/symbol pair.
+
+        Quantity and side are intentionally excluded: a retry must not acquire a
+        new identity merely because a price snapshot changed. A changed intent
+        under the same plan is a conflict, not a second order.
+        """
+        seed = f"{plan_id}:{symbol}".encode()
         return f"dry-{hashlib.sha256(seed).hexdigest()[:40]}"
 
     def build_intents(
@@ -31,6 +37,8 @@ class AlpacaDryRunAdapter:
         account_equity: Decimal,
     ) -> list[OrderIntent]:
         """Create deterministic target-delta intents. No request is sent to any broker."""
+        if plan.status != "approved":
+            raise SafetyViolation("blocked plans cannot produce dry-run order intents")
         if account_equity <= 0:
             raise ValueError("account_equity must be positive and explicitly supplied")
         current = current_quantities
@@ -45,7 +53,7 @@ class AlpacaDryRunAdapter:
                 continue
             side: Literal["buy", "sell"] = "buy" if delta > 0 else "sell"
             quantity = abs(delta)
-            client_id = self.client_order_id(plan.plan_id, symbol, side, quantity)
+            client_id = self.client_order_id(plan.plan_id, symbol)
             intents.append(
                 OrderIntent(
                     plan_id=plan.plan_id,

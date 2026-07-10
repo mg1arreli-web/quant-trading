@@ -23,3 +23,12 @@ def test_catalog_rejects_mutated_existing_data_version(tmp_path, bars) -> None:
 
     with pytest.raises(ValueError, match="different content"):
         catalog.write_bars(changed, dataset="bars", data_version="fixture-v1")
+
+
+def test_catalog_rejects_path_traversal_components(tmp_path, bars) -> None:
+    catalog = LocalDataCatalog(tmp_path)
+
+    with pytest.raises(ValueError, match="safe path"):
+        catalog.write_bars(bars, dataset="../bars", data_version="fixture-v1")
+    with pytest.raises(ValueError, match="safe path"):
+        catalog.write_bars(bars, dataset="bars", data_version="../fixture-v1")

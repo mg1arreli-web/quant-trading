@@ -52,3 +52,26 @@ def test_transaction_costs_reduce_backtest_value(bars) -> None:
 
     assert with_costs.equity_curve.iloc[-1]["portfolio_value"] < frictionless.equity_curve.iloc[-1]["portfolio_value"]
     assert with_costs.equity_curve["transaction_costs"].sum() > 0
+
+
+def test_warmup_after_positions_exist_does_not_liquidate_holdings(bars) -> None:
+    from quant_trading.errors import InsufficientHistoryError
+
+    calls = 0
+
+    def strategy(_):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return {"AAPL": Decimal("0.60")}
+        raise InsufficientHistoryError("simulated temporary warmup")
+
+    result = DailyEventBacktester(
+        slippage_bps=Decimal("0"),
+        commission_per_share=Decimal("0"),
+        commission_minimum=Decimal("0"),
+    ).run(bars, strategy)
+    final_row = result.equity_curve.iloc[-1]
+
+    assert final_row["gross_exposure"] > 0
+    assert final_row["transaction_costs"] == 0

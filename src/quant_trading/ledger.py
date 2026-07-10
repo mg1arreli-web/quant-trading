@@ -189,15 +189,18 @@ class Ledger:
         )
 
     def record_order_intent(self, intent: OrderIntent) -> None:
+        payload = json.dumps(intent.model_dump(mode="json"), sort_keys=True)
         with self._connection() as connection:
+            existing = connection.execute(
+                "SELECT payload FROM order_intents WHERE client_order_id = ?", (intent.client_order_id,)
+            ).fetchone()
+            if existing is not None:
+                if existing["payload"] != payload:
+                    raise ValueError("a different order intent already exists for this client_order_id")
+                return
             connection.execute(
-                "INSERT OR IGNORE INTO order_intents(client_order_id, plan_id, symbol, payload) VALUES (?, ?, ?, ?)",
-                (
-                    intent.client_order_id,
-                    str(intent.plan_id),
-                    intent.symbol,
-                    json.dumps(intent.model_dump(mode="json"), sort_keys=True),
-                ),
+                "INSERT INTO order_intents(client_order_id, plan_id, symbol, payload) VALUES (?, ?, ?, ?)",
+                (intent.client_order_id, str(intent.plan_id), intent.symbol, payload),
             )
 
     def has_order_intent(self, client_order_id: str) -> bool:

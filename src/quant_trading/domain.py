@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID, uuid5
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 PLAN_NAMESPACE = UUID("9e759997-87a8-4e29-8d58-848f93e27550")
 
@@ -29,6 +29,12 @@ class FactorSnapshot(BaseModel):
         if value.tzinfo is None:
             raise ValueError("timestamps must be timezone-aware")
         return value
+
+    @model_validator(mode="after")
+    def require_available_before_decision(self) -> "FactorSnapshot":
+        if self.available_at > self.decision_ts:
+            raise ValueError("available_at cannot be after decision_ts")
+        return self
 
 
 class RiskEvent(BaseModel):
@@ -62,6 +68,12 @@ class ExecutionPlan(BaseModel):
         if value.tzinfo is None:
             raise ValueError("timestamps must be timezone-aware")
         return value
+
+    @model_validator(mode="after")
+    def require_execution_after_decision(self) -> "ExecutionPlan":
+        if self.execution_after < self.decision_ts:
+            raise ValueError("execution_after cannot precede decision_ts")
+        return self
 
     @classmethod
     def deterministic_id(

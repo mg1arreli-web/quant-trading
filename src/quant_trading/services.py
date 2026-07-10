@@ -10,9 +10,11 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from .calendar import is_session, previous_session
 from .config import Settings
 from .data.validation import require_latest_session_complete, visible_as_of
 from .domain import ExecutionPlan
+from .errors import DataValidationError
 from .execution.alpaca import AlpacaDryRunAdapter
 from .ledger import Ledger
 from .risk.gate import evaluate_weights
@@ -39,7 +41,15 @@ def build_plan(
     settings: Settings,
 ) -> ExecutionPlan:
     """Create a risk-audited immutable plan, never an executable broker request."""
+    if not is_session(market_date):
+        raise DataValidationError(f"market_date {market_date} is not an NYSE session")
     checked = require_latest_session_complete(bars, required_symbols=set(target_weights))
+    expected_session = previous_session(market_date)
+    actual_session = checked["session"].max().date()
+    if actual_session != expected_session:
+        raise DataValidationError(
+            f"latest data session {actual_session} is stale for market date {market_date}; expected {expected_session}"
+        )
     visible_as_of(checked, decision_ts)
     data_complete = not checked.empty
     allowed, events = evaluate_weights(target_weights, settings, data_complete=data_complete, created_at=decision_ts)
@@ -84,8 +94,7 @@ def persist_dry_run(
     adapter = AlpacaDryRunAdapter(settings)
     intents = adapter.build_intents(plan, prices, current_quantities, account_equity)
     for intent in intents:
-        if not ledger.has_order_intent(intent.client_order_id):
-            ledger.record_order_intent(intent)
+        ledger.record_order_intent(intent)
     return [intent.client_order_id for intent in intents]
 
 

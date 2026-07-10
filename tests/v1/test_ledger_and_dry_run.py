@@ -168,3 +168,90 @@ def test_dry_run_adapter_requires_explicit_positive_account_equity(tmp_path, bar
             current_quantities={},
             account_equity=Decimal("0"),
         )
+
+
+def test_dry_run_adapter_rejects_blocked_plan(tmp_path, bars) -> None:
+    from quant_trading.errors import SafetyViolation
+
+    settings = Settings(db_path=tmp_path / "ledger.sqlite3")
+    decision_ts = default_decision_timestamp(date(2026, 1, 6))
+    blocked = build_plan(
+        strategy_id="equal_weight_benchmark",
+        strategy_version="v1.1",
+        market_date=date(2026, 1, 6),
+        decision_ts=decision_ts,
+        execution_after=decision_ts,
+        data_version="fixture-v1",
+        bars=bars[bars["session"] <= "2026-01-05"],
+        target_weights={"AAPL": Decimal("0.21")},
+        settings=settings,
+    )
+
+    with pytest.raises(SafetyViolation, match="blocked"):
+        AlpacaDryRunAdapter(settings).build_intents(
+            blocked,
+            {"AAPL": Decimal("10")},
+            current_quantities={},
+            account_equity=Decimal("100000"),
+        )
+
+
+def test_client_order_id_is_tied_to_plan_and_symbol_not_price(tmp_path, bars) -> None:
+    settings = Settings(db_path=tmp_path / "ledger.sqlite3")
+    decision_ts = default_decision_timestamp(date(2026, 1, 6))
+    plan = build_plan(
+        strategy_id="equal_weight_benchmark",
+        strategy_version="v1.1",
+        market_date=date(2026, 1, 6),
+        decision_ts=decision_ts,
+        execution_after=decision_ts,
+        data_version="fixture-v1",
+        bars=bars[bars["session"] <= "2026-01-05"],
+        target_weights={"AAPL": Decimal("0.10")},
+        settings=settings,
+    )
+    adapter = AlpacaDryRunAdapter(settings)
+    first = adapter.build_intents(
+        plan, {"AAPL": Decimal("10")}, current_quantities={}, account_equity=Decimal("100000")
+    )[0]
+    second = adapter.build_intents(
+        plan, {"AAPL": Decimal("20")}, current_quantities={}, account_equity=Decimal("100000")
+    )[0]
+
+    assert first.client_order_id == second.client_order_id
+    assert first.quantity != second.quantity
+
+
+def test_dry_run_rejects_changed_intent_under_same_plan(tmp_path, bars) -> None:
+    settings = Settings(db_path=tmp_path / "ledger.sqlite3")
+    decision_ts = default_decision_timestamp(date(2026, 1, 6))
+    plan = build_plan(
+        strategy_id="equal_weight_benchmark",
+        strategy_version="v1.1",
+        market_date=date(2026, 1, 6),
+        decision_ts=decision_ts,
+        execution_after=decision_ts,
+        data_version="fixture-v1",
+        bars=bars[bars["session"] <= "2026-01-05"],
+        target_weights={"AAPL": Decimal("0.10")},
+        settings=settings,
+    )
+    ledger = Ledger(settings.db_path)
+    persist_dry_run(
+        plan,
+        {"AAPL": Decimal("10")},
+        settings,
+        ledger,
+        account_equity=Decimal("100000"),
+        current_quantities={},
+    )
+
+    with pytest.raises(ValueError, match="different order intent"):
+        persist_dry_run(
+            plan,
+            {"AAPL": Decimal("20")},
+            settings,
+            ledger,
+            account_equity=Decimal("100000"),
+            current_quantities={},
+        )

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 
 import pytest
@@ -27,6 +27,8 @@ def test_factor_snapshot_requires_timezone_aware_timestamps() -> None:
 
 def test_build_plan_rejects_a_future_bar(tmp_path, bars) -> None:
     settings = Settings(db_path=tmp_path / "ledger.sqlite3")
+    historical = bars[bars["session"] <= "2026-01-05"].copy()
+    historical.loc[historical.index[0], "available_at"] = datetime(2026, 1, 7, tzinfo=timezone.utc)
     with pytest.raises(FutureDataError):
         build_plan(
             strategy_id="x",
@@ -35,7 +37,24 @@ def test_build_plan_rejects_a_future_bar(tmp_path, bars) -> None:
             decision_ts=default_decision_timestamp(date(2026, 1, 6)),
             execution_after=default_decision_timestamp(date(2026, 1, 6)),
             data_version="fixture",
-            bars=bars,
+            bars=historical,
+            target_weights={"AAPL": Decimal("0.10")},
+            settings=settings,
+        )
+
+
+def test_build_plan_rejects_stale_latest_session(tmp_path, bars) -> None:
+    settings = Settings(db_path=tmp_path / "ledger.sqlite3")
+    stale = bars[bars["session"] <= "2026-01-02"]
+    with pytest.raises(Exception, match="stale"):
+        build_plan(
+            strategy_id="x",
+            strategy_version="v1",
+            market_date=date(2026, 1, 6),
+            decision_ts=default_decision_timestamp(date(2026, 1, 6)),
+            execution_after=default_decision_timestamp(date(2026, 1, 6)),
+            data_version="fixture",
+            bars=stale,
             target_weights={"AAPL": Decimal("0.10")},
             settings=settings,
         )
@@ -89,3 +108,34 @@ def test_plan_id_does_not_depend_on_local_output_paths(tmp_path, bars) -> None:
 
     assert first.plan_id == second.plan_id
     assert first.config_hash == second.config_hash
+
+
+def test_factor_snapshot_rejects_future_availability() -> None:
+    with pytest.raises(ValueError, match="available_at"):
+        FactorSnapshot(
+            strategy_id="x",
+            symbol="AAPL",
+            market_date=date(2026, 1, 6),
+            decision_ts=datetime(2026, 1, 6, 14, 30, tzinfo=timezone.utc),
+            available_at=datetime(2026, 1, 6, 14, 31, tzinfo=timezone.utc),
+            data_version="fixture",
+            values={"score": Decimal("1")},
+        )
+
+
+def test_build_plan_rejects_non_session_execution_date(tmp_path, bars) -> None:
+    settings = Settings(db_path=tmp_path / "ledger.sqlite3")
+    historical = bars[bars["session"] <= "2026-01-02"]
+    sunday = date(2026, 1, 4)
+    with pytest.raises(Exception, match="not an NYSE session"):
+        build_plan(
+            strategy_id="x",
+            strategy_version="v1",
+            market_date=sunday,
+            decision_ts=default_decision_timestamp(sunday),
+            execution_after=default_decision_timestamp(sunday),
+            data_version="fixture",
+            bars=historical,
+            target_weights={"AAPL": Decimal("0.10")},
+            settings=settings,
+        )
