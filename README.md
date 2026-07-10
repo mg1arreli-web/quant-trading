@@ -73,6 +73,18 @@ uv run quant ingest \
   --data-version alpaca-iex-all-2026-01-01
 ```
 
+### Create an immutable plan from a versioned catalog
+
+After `ingest` has written a catalog version, create a plan without producing any order intent:
+
+```bash
+uv run quant plan \
+  --dataset alpaca_daily_iex_all_eod \
+  --data-version alpaca-iex-all-2026-01-01 \
+  --market-date 2026-01-02 \
+  --strategy momentum
+```
+
 ### Generate a dry-run plan
 
 This records a plan and order intents in a local SQLite ledger. It never calls a broker submission endpoint.

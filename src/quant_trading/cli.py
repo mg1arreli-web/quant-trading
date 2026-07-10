@@ -14,6 +14,7 @@ import pandas as pd
 from .config import Settings
 from .data.alpaca_bars import AlpacaDailyBarsReader
 from .data.catalog import LocalDataCatalog
+from .errors import InsufficientHistoryError
 from .ledger import Ledger
 from .research.backtest import DailyEventBacktester, WeightFunction
 from .services import build_plan, default_decision_timestamp, persist_dry_run
@@ -22,6 +23,10 @@ from .strategy.benchmarks import equal_weight, momentum_shadow_weights
 
 def _read_bars(path: Path) -> pd.DataFrame:
     return pd.read_csv(path)
+
+
+def _attainable_gross(symbols: list[str], settings: Settings) -> Decimal:
+    return min(settings.max_gross_exposure, settings.max_single_name_weight * Decimal(len(symbols)))
 
 
 def _strategy(name: str, gross: Decimal) -> WeightFunction:
@@ -46,10 +51,7 @@ def dry_run_command(args: argparse.Namespace) -> int:
     settings = Settings.from_env()
     bars = _read_bars(args.bars)
     market_date = date.fromisoformat(args.market_date)
-    attainable_gross = min(
-        settings.max_gross_exposure,
-        settings.max_single_name_weight * Decimal(len(args.symbols)),
-    )
+    attainable_gross = _attainable_gross(args.symbols, settings)
     target_weights = equal_weight(args.symbols, attainable_gross)
     decision_ts = default_decision_timestamp(market_date)
     plan = build_plan(
@@ -74,6 +76,39 @@ def dry_run_command(args: argparse.Namespace) -> int:
         current_quantities={},
     )
     print({"plan_id": str(plan.plan_id), "status": plan.status, "client_order_ids": client_ids})
+    return 0
+
+
+def plan_command(args: argparse.Namespace) -> int:
+    """Create an immutable, non-executable plan from versioned local catalog data."""
+    settings = Settings.from_env()
+    catalog = LocalDataCatalog(settings.data_path)
+    bars = catalog.read_bars(dataset=args.dataset, data_version=args.data_version)
+    market_date = date.fromisoformat(args.market_date)
+    latest_session = bars["session"].max()
+    symbols = sorted(bars.loc[bars["session"] == latest_session, "symbol"].unique())
+    gross = _attainable_gross(symbols, settings)
+    if args.strategy == "equal-weight":
+        weights = equal_weight(symbols, gross)
+    else:
+        try:
+            weights = momentum_shadow_weights(bars, lookback=args.lookback, gross_exposure=gross)
+        except InsufficientHistoryError:
+            weights = {}
+    decision_ts = default_decision_timestamp(market_date)
+    plan = build_plan(
+        strategy_id=args.strategy,
+        strategy_version="v1.1",
+        market_date=market_date,
+        decision_ts=decision_ts,
+        execution_after=decision_ts,
+        data_version=args.data_version,
+        bars=bars,
+        target_weights=weights,
+        settings=settings,
+    )
+    Ledger(settings.db_path).record_plan(plan)
+    print(plan.model_dump(mode="json"))
     return 0
 
 
@@ -124,6 +159,14 @@ def main() -> int:
     dry_run.add_argument("--prices", nargs="+", required=True, type=Decimal)
     dry_run.add_argument("--account-equity", required=True, type=Decimal)
     dry_run.set_defaults(func=dry_run_command)
+
+    plan = subparsers.add_parser("plan")
+    plan.add_argument("--dataset", required=True)
+    plan.add_argument("--data-version", required=True)
+    plan.add_argument("--market-date", required=True)
+    plan.add_argument("--strategy", choices=("equal-weight", "momentum"), default="equal-weight")
+    plan.add_argument("--lookback", type=int, default=20)
+    plan.set_defaults(func=plan_command)
 
     ingest = subparsers.add_parser("ingest")
     ingest.add_argument("--symbols", nargs="+", required=True)

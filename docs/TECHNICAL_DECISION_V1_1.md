@@ -82,7 +82,7 @@
 - validated Parquet catalog + read-only Alpaca IEX adjusted daily-bar reader；
 - `D-1` 信息到 `D open` 成交的事件回测，含显式滑点和佣金；
 - 等权 benchmark、动量 shadow、warm-up cash 处理；
-- `quant backtest`、`quant ingest`、`quant dry-run`、`quant ledger` CLI；
+- `quant backtest`、`quant ingest`、`quant plan`、`quant dry-run`、`quant ledger` CLI；
 - legacy `main.py`、`live_trader.py`、`daemon.py` 和 legacy broker submission 全部显式禁用；
 - synthetic fixture、反前视、数据可用时点、账本幂等、成本、风险、无订单提交、读数据 adapter 等测试。
 
