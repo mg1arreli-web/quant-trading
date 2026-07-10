@@ -1,67 +1,112 @@
 # Quant Trading
 
-> **Status — V1.1 safety migration:** this repository currently supports deterministic research, time-consistent daily backtests, immutable plans, and **dry-run order intents only**. It cannot submit Alpaca paper or real orders.
+> **Status — V1.2 evidence core:** deterministic research plans, verified local data artifacts,
+> XNYS-consistent daily backtests, explicit risk approvals, and atomic **dry-run intents only**.
+> Packaged application code cannot submit Alpaca paper or real orders.
 
-The prior prototype mixed a custom backtest, direct HTTP broker execution, live-factor fetches, and a scheduled daemon. A review found forward-looking backtest inputs, non-equivalent live/backtest paths, and dangerous sizing fallbacks. Those entry points are now deliberately disabled while the safe core is built.
+The original prototype mixed time-leaking research, live factor fetches, direct broker HTTP execution,
+and a scheduler. V1.2 keeps those paths disabled and replaces the V1.1 draft's optional safety helpers
+with an end-to-end evidence model:
 
-## What works now
+```text
+verified data artifact
+    -> immutable ResearchPlan
+    -> PortfolioSnapshot + rounded ProposedTrades
+    -> immutable ApprovalRecord
+    -> atomic DryRunBundle
+```
 
-- **Paper-only configuration guard:** live mode and order submission are rejected during settings validation.
-- **Time-consistent daily backtest:** a signal generated with data through `D-1` is simulated at `D`'s opening price; future data causes an error instead of being silently filtered or backfilled.
-- **Validated local data catalog:** daily bars can be stored as immutable Parquet plus a manifest with a deterministic checksum.
-- **SQLite audit ledger:** plans, risk events, deterministic order intents, and one-run-per-session leases are durable and idempotent.
-- **Risk gate:** data completeness, long-only, per-name, gross-exposure, and turnover constraints block unsafe plans.
-- **Dry-run Alpaca adapter:** creates deterministic `client_order_id` values but raises if any caller asks it to submit an order.
-- **Tested baseline research:** equal-weight benchmark and momentum shadow signal.
+## Implemented safety properties
 
-## What is intentionally disabled or frozen
+- **Content-addressed data:** catalog manifests record and verify both canonical logical-bar SHA-256
+  and exact Parquet-byte SHA-256 on every load.
+- **Explicit frozen universe:** expected symbols come from the manifest or CLI, never from whichever
+  rows happen to exist on the latest session.
+- **Time-consistent replay:** backtests require a complete contiguous XNYS schedule and use the
+  calendar-provided D-open timestamp with information visible through actual D-1.
+- **Execution evidence separation:** a research plan is not an execution approval. An
+  `ApprovalRecord` separately binds the plan, portfolio snapshot, risk policy, proposed-trade digest,
+  turnover, and decision events.
+- **Rounded-intent turnover:** turnover is gross traded notional divided by account equity, calculated
+  from whole-share proposed trades across `current ∪ target`.
+- **Explicit bootstrap:** the normal turnover cap is 20%; an all-cash initial deployment requires
+  `--bootstrap` and has a separate 60% cap.
+- **Defense-in-depth adapter:** the dry-run adapter reconstructs trades and the risk decision before
+  generating intents.
+- **Atomic SQLite V2 ledger:** plans, snapshots, approvals, events, bundle, and intents commit in one
+  `BEGIN IMMEDIATE` transaction with foreign keys enabled on every connection.
+- **No reachable submission path:** an AST quality gate rejects trading-client imports, broker-order
+  endpoints, HTTP POST order paths, and submit/cancel/replace calls in production Python sources.
 
-| Item | State | Reason |
+## Deliberately disabled or deferred
+
+| Capability | V1.2 state | Reason |
 |---|---|---|
-| `python main.py` | Disabled | Legacy backtest had time leakage. |
-| `python live_trader.py` / `python daemon.py` | Disabled | Legacy paths could reach direct broker execution. |
-| `broker.AlpacaExecutionAgent.execute_weights` | Disabled | V1.1 cannot submit orders. |
-| HMM/GMM macro regime | Research-only | Must be rebuilt as a walk-forward experiment. |
-| Fundamentals via `yfinance.info` | Frozen | Not point-in-time reproducible. |
-| Earnings transcript NLP, options skew, pairs, RSM, Kelly, Markowitz | Frozen | Not backed by a verified data/validation path. |
-| LLM trading decisions | Not implemented | An LLM never has broker or order authority. |
+| `python main.py` | Disabled | Legacy backtest used invalid timing and factor inputs. |
+| `python live_trader.py` / `python daemon.py` | Disabled | Legacy paths reached direct broker execution. |
+| `broker.AlpacaExecutionAgent.execute_weights` | Disabled | No order submission is permitted. |
+| Paper or real order submission | Deferred | Requires a separate reconciliation/order-state review. |
+| HMM, fundamentals, NLP, options, pairs, LLM decisions | Frozen | No verified point-in-time replay path. |
+| Scheduler, cloud/VPS, paid data | Deferred | Reliability must precede automation and spend. |
 
-## Quick start
+## Install
 
-The project uses Python **3.12** and a committed `uv.lock` file.
+Python **3.12** and the committed lockfile are required.
+`requirements.txt` is intentionally a non-installable compatibility marker; do not use it as a dependency source.
 
 ```bash
-python -m pip install uv
+python -m pip install uv==0.11.28
 uv sync --extra legacy --extra dev --frozen --no-editable
 ```
 
-Run all quality gates:
+Run the complete local quality gate:
 
 ```bash
+uv lock --check
 .venv/bin/ruff check .
 .venv/bin/mypy src
-.venv/bin/pytest tests/ -v --cov=src/quant_trading --cov-report=term-missing
+.venv/bin/pytest tests/ -v --cov=src/quant_trading --cov-report=term-missing --cov-fail-under=90
+.venv/bin/python scripts/check_no_order_submission.py
+.venv/bin/pip-audit
 .venv/bin/python -m build --wheel
+smoke_dir="$(mktemp -d)"
+uv venv --python 3.12 "$smoke_dir/venv"
+uv pip install --python "$smoke_dir/venv/bin/python" dist/*.whl
+(cd "$smoke_dir" && "$smoke_dir/venv/bin/quant" --help)
+docker build -t quant-trading:safety-core .
+docker run --rm quant-trading:safety-core quant --help
 ```
 
-### Backtest a local daily-bar CSV
+## Backtest
 
-The CSV must include these columns:
+Daily bars require:
 
 ```text
 session,symbol,open,close,volume,available_at
 ```
 
-`available_at` must be timezone-aware and no later than the decision time; data that arrives after the decision is rejected.
+The expected universe is mandatory. Every observed session must contain exactly that universe, and
+the date range must be a complete XNYS session sequence.
 
 ```bash
-.venv/bin/quant backtest --bars path/to/bars.csv --strategy equal-weight
-.venv/bin/quant backtest --bars path/to/bars.csv --strategy momentum
+.venv/bin/quant backtest \
+  --bars examples/synthetic_daily_bars.csv \
+  --symbols AAPL MSFT NVDA GOOGL AMZN META TSLA \
+  --strategy equal-weight
+
+.venv/bin/quant backtest \
+  --bars examples/synthetic_daily_bars.csv \
+  --symbols AAPL MSFT NVDA GOOGL AMZN META TSLA \
+  --strategy momentum
 ```
 
-### Ingest read-only historical bars from Alpaca
+The synthetic fixture validates clocks, costs, and failure behavior. It is not evidence of alpha.
 
-`ingest` uses `ALPACA_API_KEY` and `ALPACA_API_SECRET` only for historical market-data reads. It uses the documented IEX feed and adjusted daily bars, writes an immutable Parquet catalog, and imports no trading client.
+## Ingest read-only Alpaca bars
+
+The adapter imports only `alpaca.data`, requires explicit credentials, requests adjusted daily IEX
+bars, and records the request/feed/adjustment/availability policy. Alpaca IEX coverage is suitable for
+testing but is not full-market coverage.
 
 ```bash
 export ALPACA_API_KEY="..."
@@ -73,9 +118,10 @@ export ALPACA_API_SECRET="..."
   --data-version alpaca-iex-all-2026-01-01
 ```
 
-### Create an immutable plan from a versioned catalog
+## Create a research plan
 
-After `ingest` has written a catalog version, create a plan without producing any order intent:
+`quant plan` verifies the catalog artifact and records a content-addressed `ResearchPlan` plus a
+target snapshot for every expected symbol. It does not create intents.
 
 ```bash
 .venv/bin/quant plan \
@@ -85,51 +131,78 @@ After `ingest` has written a catalog version, create a plan without producing an
   --strategy momentum
 ```
 
-### Generate a dry-run plan
+## Create a dry-run bundle
 
-This records a plan and order intents in a local SQLite ledger. It never calls a broker submission endpoint.
+V1.2 removes the old `--prices` / `--account-equity` interface. Supply one explicit portfolio
+snapshot JSON that binds account identity, capture time, equity, current quantities, and reference
+prices. Every target symbol must appear, including zero-quantity positions.
+
+```json
+{
+  "captured_at": "2026-01-12T14:30:00Z",
+  "source": "fixture",
+  "account_id": "paper-fixture",
+  "currency": "USD",
+  "account_equity": "100000",
+  "positions": [
+    {"symbol": "AAPL", "quantity": "0", "reference_price": "87.35"},
+    {"symbol": "MSFT", "quantity": "0", "reference_price": "101.70"}
+  ]
+}
+```
+
+Run the committed seven-symbol bootstrap fixture:
 
 ```bash
 .venv/bin/quant dry-run \
-  --bars path/to/bars.csv \
-  --market-date 2026-01-06 \
+  --bars examples/synthetic_daily_bars.csv \
+  --market-date 2026-01-12 \
   --symbols AAPL MSFT NVDA GOOGL AMZN META TSLA \
-  --prices 210 450 180 200 230 730 440 \
-  --account-equity 100000
+  --portfolio-snapshot examples/synthetic_portfolio_snapshot.json \
+  --strategy equal-weight \
+  --bootstrap
 
 .venv/bin/quant ledger
 ```
 
-## V1.1 safety invariants
+Without `--bootstrap`, the same all-cash deployment is blocked by the normal 20% turnover limit and
+persists no intents.
 
-1. `environment` can only be `paper`.
-2. `dry_run` must be `true`.
-3. `order_submission_enabled` must be `false`.
-4. No account/price/position fallback can create an order.
-5. A data row whose `available_at` is after `decision_ts` raises `FutureDataError`.
-6. Plans and dry-run intents are deterministic from data version, strategy version, date, and configuration.
-7. A duplicate job lease or conflicting plan for the same strategy/session is rejected.
+## Data and identity limitations
+
+- V1.2 uses a **frozen static ticker universe**. It does not claim survivorship-free membership,
+  bitemporal security identity, corporate-action mastery, or delisting coverage.
+- The content digest proves the loaded artifact matches its manifest; it does not make a vendor's
+  historical data economically complete.
+- Plan and approval IDs are V2 identities and intentionally differ from V1.1.
+- Catalog manifests and SQLite schema V1 are not silently upgraded. Re-ingest catalogs and use the
+  default `data/ledger-v2.sqlite3`, or provide a new `QUANT_DB_PATH`.
 
 ## Repository layout
 
 ```text
 src/quant_trading/
-  config.py              # paper-only, dry-run-only validated settings
-  data/                  # time validation and immutable Parquet catalog
-  research/              # D-1-close -> D-open daily backtest
-  strategy/              # equal weight and momentum shadow signals
-  risk/                  # fail-closed plan validation
-  ledger.py              # transactional SQLite audit ledger
-  execution/alpaca.py    # dry-run intents; submission always raises
-  cli.py                 # quant backtest / dry-run / ledger
+  config.py              # dry-run-only risk policy
+  data/                  # point-in-time validation and verified catalog
+  research/              # contiguous XNYS D-1 -> D-open backtest
+  strategy/              # equal-weight and momentum shadow targets
+  risk/                  # static and rounded-turnover controls
+  execution/alpaca.py    # proposed trades and dry-run intents only
+  domain.py              # immutable plan/approval/bundle evidence models
+  ledger.py              # SQLite V2 atomic evidence ledger
+  cli.py                 # backtest / ingest / plan / dry-run / ledger
 
-docs/TECHNICAL_DECISION_V1_1.md
-                           # reviewed, approved implementation scope
+scripts/check_no_order_submission.py
+scripts/generate_backtest_evidence.py
+docs/SAFETY_CORE_V1_2_PLAN.md
+docs/RESEARCH_BASIS_V1_2.md
+docs/BACKTEST_EVIDENCE_V1_2.md
 ```
 
 ## Next gated stage
 
-The next work item is to use the read-only historical-data reader to build versioned replay datasets and prove plan/reconciliation behavior against paper-account snapshots. Actual paper order submission, scheduling, paid data, cloud/VPS, or real capital require separate review and are not part of V1.1.
+The next stage is paper-account **read-only** snapshot/reconciliation replay. Paper submission,
+scheduling, paid data, cloud deployment, or real capital remain separate review gates.
 
 ## License
 

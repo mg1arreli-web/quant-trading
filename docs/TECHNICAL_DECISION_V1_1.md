@@ -1,8 +1,13 @@
 # Quant Trading V1.1 — 审核后的实施决策
 
 **日期：2026-07-10**  
-**状态：已批准为当前实施基线**  
-**安全边界：本阶段永远只生成回测、计划和 dry-run；不会提交 paper 或 real order。**
+**状态：历史决策记录；已被 [`SAFETY_CORE_V1_2_PLAN.md`](SAFETY_CORE_V1_2_PLAN.md) 取代**
+**安全边界：本阶段永远只生成回测、研究计划、审批证据和 dry-run；不会提交 paper 或 real order。**
+
+> V1.1 首轮实现证明了禁用下单路径、D-1 可见性和基础账本的方向，但后续对抗审查发现
+> turnover 未接入、catalog 读取未复核 digest、universe 自引用、风险审批可伪造、SQLite
+> 外键/事务不完整以及回测未强制 XNYS 连续性。V1.2 以内容寻址的 `ResearchPlan →
+> ApprovalRecord → DryRunBundle` 取代 V1.1 的单一 plan/status 模型。以下内容仅保留为决策历史。
 
 本文件逐项审核 `quant-trading-technical-decision-and-implementation-blueprint-2026-07-10.md`，将原则性方案压缩成今天可安全落地的 V1.1。除非明确写作“保留”，其余原方案不进入当前代码。
 

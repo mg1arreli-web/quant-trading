@@ -33,7 +33,9 @@ def momentum_shadow_weights(
     if len(pivot) < lookback + 1:
         raise InsufficientHistoryError("insufficient history for momentum lookback")
     window = pivot.tail(lookback + 1)
-    returns = window.pct_change().dropna(how="all")
+    if window.isna().any().any():
+        raise DataValidationError("momentum lookback requires a complete fixed-universe cross-section")
+    returns = window.pct_change(fill_method=None).dropna(how="all")
     total_return = window.iloc[-1] / window.iloc[0] - 1
     volatility = returns.std().replace(0, pd.NA)
     scores = (total_return / volatility).dropna()

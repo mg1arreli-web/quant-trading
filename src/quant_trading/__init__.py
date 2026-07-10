@@ -1,4 +1,4 @@
-"""Safety-first building blocks for the quant-trading V1.1 dry-run system."""
+"""Safety-first building blocks for the quant-trading V1.2 evidence system."""
 
 from .config import Settings
 

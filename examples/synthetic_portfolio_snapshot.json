@@ -1,0 +1,16 @@
+{
+  "captured_at": "2026-01-12T14:30:00Z",
+  "source": "fixture",
+  "account_id": "paper-fixture",
+  "currency": "USD",
+  "account_equity": "100000",
+  "positions": [
+    {"symbol": "AAPL", "quantity": "0", "reference_price": "87.35"},
+    {"symbol": "MSFT", "quantity": "0", "reference_price": "101.70"},
+    {"symbol": "NVDA", "quantity": "0", "reference_price": "116.05"},
+    {"symbol": "GOOGL", "quantity": "0", "reference_price": "130.40"},
+    {"symbol": "AMZN", "quantity": "0", "reference_price": "144.75"},
+    {"symbol": "META", "quantity": "0", "reference_price": "159.10"},
+    {"symbol": "TSLA", "quantity": "0", "reference_price": "173.45"}
+  ]
+}

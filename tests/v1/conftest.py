@@ -8,7 +8,7 @@ import pytest
 
 @pytest.fixture
 def decision_ts() -> datetime:
-    return datetime(2026, 1, 6, 13, 30, tzinfo=timezone.utc)
+    return datetime(2026, 1, 6, 14, 30, tzinfo=timezone.utc)
 
 
 @pytest.fixture

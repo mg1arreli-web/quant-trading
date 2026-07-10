@@ -1,4 +1,4 @@
-"""Read Alpaca historical daily bars into the V1.1 provenance schema.
+"""Read Alpaca historical daily bars into the V1.2 provenance schema.
 
 This adapter has market-data read capability only. It imports no trading client
 and has no order-submission method.
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Protocol
 from zoneinfo import ZoneInfo
 
@@ -19,10 +19,14 @@ from alpaca.data.requests import StockBarsRequest
 from alpaca.data.timeframe import TimeFrame
 
 from ..errors import DataValidationError
-from .catalog import CatalogEntry, LocalDataCatalog
-from .validation import validate_bars
+from .catalog import CatalogEntry, CatalogProvenance, LocalDataCatalog, SourceRequest
+from .validation import normalize_expected_symbols, validate_bars
 
 NEW_YORK = ZoneInfo("America/New_York")
+ALPACA_DAILY_DATASET = "alpaca_daily_iex_all_eod"
+ALPACA_EXCHANGE_CALENDAR = "XNYS"
+ALPACA_AVAILABILITY_POLICY = "daily_bar_available_at_23:59_utc_on_session_date"
+ALPACA_SOURCE_POLICY = "alpaca_stock_bars_iex_only"
 
 
 class StockBarsClient(Protocol):
@@ -39,6 +43,10 @@ class AlpacaDailyBarsReader:
     feed: DataFeed = DataFeed.IEX
     adjustment: Adjustment = Adjustment.ALL
 
+    def __post_init__(self) -> None:
+        if self.feed != DataFeed.IEX or self.adjustment != Adjustment.ALL:
+            raise DataValidationError("V1.2 Alpaca ingestion is pinned to IEX feed with ALL adjustment")
+
     @classmethod
     def from_env(cls) -> "AlpacaDailyBarsReader":
         api_key = os.getenv("ALPACA_API_KEY")
@@ -49,14 +57,13 @@ class AlpacaDailyBarsReader:
 
     def fetch_daily_bars(self, symbols: list[str], start: datetime, end: datetime) -> pd.DataFrame:
         """Fetch daily IEX bars and assign a conservative end-of-session availability time."""
-        if not symbols:
-            raise DataValidationError("at least one symbol is required")
+        expected_symbols = normalize_expected_symbols(symbols)
         if start.tzinfo is None or end.tzinfo is None:
             raise DataValidationError("start and end must be timezone-aware")
         if start >= end:
             raise DataValidationError("start must be before end")
         request = StockBarsRequest(
-            symbol_or_symbols=sorted(set(symbols)),
+            symbol_or_symbols=list(expected_symbols),
             start=start,
             end=end,
             timeframe=TimeFrame.Day,
@@ -79,7 +86,7 @@ class AlpacaDailyBarsReader:
         # is deliberately conservative and is stored in the data-version string.
         normalized["available_at"] = normalized["session"] + pd.Timedelta(hours=23, minutes=59)
         output = normalized[["session", "symbol", "open", "close", "volume", "available_at"]].copy()
-        return validate_bars(output, required_symbols=set(symbols))
+        return validate_bars(output, expected_symbols=expected_symbols)
 
     def ingest(
         self,
@@ -90,5 +97,25 @@ class AlpacaDailyBarsReader:
         end: datetime,
         data_version: str,
     ) -> CatalogEntry:
-        bars = self.fetch_daily_bars(symbols, start, end)
-        return catalog.write_bars(bars, dataset="alpaca_daily_iex_all_eod", data_version=data_version)
+        expected_symbols = normalize_expected_symbols(symbols)
+        bars = self.fetch_daily_bars(list(expected_symbols), start, end)
+        provenance = CatalogProvenance(
+            source_request=SourceRequest(
+                source=ALPACA_SOURCE_POLICY,
+                symbols=expected_symbols,
+                start=start,
+                end=end,
+            ),
+            feed=str(self.feed.value),
+            adjustment=str(self.adjustment.value),
+            retrieved_at=datetime.now(timezone.utc),
+            exchange_calendar=ALPACA_EXCHANGE_CALENDAR,
+            availability_policy=ALPACA_AVAILABILITY_POLICY,
+        )
+        return catalog.write_bars(
+            bars,
+            dataset=ALPACA_DAILY_DATASET,
+            data_version=data_version,
+            expected_symbols=expected_symbols,
+            provenance=provenance,
+        )

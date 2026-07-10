@@ -1,28 +1,27 @@
 [project]
 name = "quant-trading"
-version = "0.2.0"
-description = "Safety-first, paper-only quantitative research and dry-run trading system"
+version = "0.3.0"
+description = "Content-addressed quantitative research and dry-run evidence system"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alpaca-py>=0.43,<1",
-    "apscheduler>=3.10,<4",
-    "duckdb>=1.1,<2",
     "exchange-calendars>=4.9,<5",
     "numpy>=1.26,<3",
     "pandas>=2.2,<4",
     "pydantic>=2.10,<3",
     "pyarrow>=23,<24",
-    "python-dotenv>=1.0,<2",
-    "requests>=2.31,<3",
-    "tenacity>=9.0,<10",
 ]
 
 [project.optional-dependencies]
 legacy = [
+    "apscheduler>=3.10,<4",
+    "python-dotenv>=1.0,<2",
+    "requests>=2.31,<3",
     "requests-cache>=1.2,<2",
     "scikit-learn>=1.5,<2",
     "scipy>=1.13,<2",
     "statsmodels>=0.14,<1",
+    "tenacity>=9.0,<10",
     "yfinance>=0.2.40,<2",
 ]
 dev = [
@@ -30,6 +29,7 @@ dev = [
     "hypothesis>=6.100,<7",
     "mypy>=1.10,<3",
     "pandas-stubs>=2.2,<3",
+    "pip-audit>=2.9,<3",
     "pytest>=8,<10",
     "pytest-cov>=6,<8",
     "pyyaml>=6,<7",
@@ -41,7 +41,7 @@ dev = [
 quant = "quant_trading.cli:main"
 
 [build-system]
-requires = ["setuptools>=75"]
+requires = ["setuptools==83.0.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
@@ -64,7 +64,7 @@ strict = true
 warn_unused_configs = true
 
 [[tool.mypy.overrides]]
-module = ["exchange_calendars"]
+module = ["exchange_calendars", "pyarrow", "pyarrow.*"]
 ignore_missing_imports = true
 
 [tool.ruff]

@@ -1,1 +1,1 @@
-"""Broker adapters. V1.1 contains dry-run logic only."""
+"""Broker adapters. V1.2 contains dry-run logic only."""

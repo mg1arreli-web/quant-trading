@@ -1,4 +1,4 @@
-"""Domain-specific exceptions for the V1.1 safety core."""
+"""Domain-specific exceptions for the V1.2 evidence core."""
 
 
 class QuantTradingError(Exception):
@@ -26,4 +26,4 @@ class DuplicateRunError(QuantTradingError):
 
 
 class OrderSubmissionDisabled(SafetyViolation):
-    """Raised by the V1.1 adapter if any caller attempts broker submission."""
+    """Raised by the V1.2 adapter if any caller attempts broker submission."""
