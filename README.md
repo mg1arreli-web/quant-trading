@@ -197,6 +197,7 @@ scripts/generate_backtest_evidence.py
 docs/SAFETY_CORE_V1_2_PLAN.md
 docs/RESEARCH_BASIS_V1_2.md
 docs/BACKTEST_EVIDENCE_V1_2.md
+docs/API_REQUIREMENTS_AND_BUDGET.md
 ```
 
 ## Next gated stage
