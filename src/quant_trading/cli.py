@@ -21,9 +21,11 @@ from .data.alpaca_bars import AlpacaDailyBarsReader
 from .data.catalog import LocalDataCatalog
 from .data.validation import canonical_bars_sha256, normalize_expected_symbols
 from .domain import DataArtifactRef, PortfolioSnapshot, RunAttempt
+from .errors import DataValidationError, InsufficientHistoryError
 from .identity import sha256_json
 from .ledger import Ledger
-from .research.backtest import DailyEventBacktester, WeightFunction
+from .research import backtest as backtest_module
+from .research.backtest import DailyEventBacktester, StrategyContext, StrategyDecision, WeightFunction
 from .services import (
     approve_dry_run,
     build_factor_snapshots,
@@ -32,6 +34,14 @@ from .services import (
     persist_dry_run,
 )
 from .strategy.benchmarks import equal_weight, momentum_shadow_weights
+from .strategy.v2 import (
+    DiversifiedRiskStrategy,
+    implementation_sha256,
+    strategy_fingerprint,
+    universe_fingerprint,
+    universe_symbols,
+    validate_decision_evidence,
+)
 
 
 def _read_bars(path: Path) -> pd.DataFrame:
@@ -53,13 +63,32 @@ def _attainable_gross(symbols: tuple[str, ...], settings: Settings) -> Decimal:
 def _strategy(name: str, settings: Settings, expected_symbols: tuple[str, ...]) -> WeightFunction:
     gross = _attainable_gross(expected_symbols, settings)
     if name == "equal-weight":
-        return lambda _: equal_weight(list(expected_symbols), gross)
-    return lambda history: momentum_shadow_weights(
-        history,
-        lookback=20,
-        gross_exposure=gross,
-        max_single_name_weight=settings.max_single_name_weight,
-    )
+        return lambda _: StrategyDecision.rebalance(
+            equal_weight(list(expected_symbols), gross),
+            reason_codes=("daily_rebalance", "equal_weight_v1"),
+            strategy_fingerprint="equal-weight-v1",
+        )
+
+    def momentum(context: StrategyContext) -> StrategyDecision:
+        try:
+            weights = momentum_shadow_weights(
+                context.history,
+                lookback=20,
+                gross_exposure=gross,
+                max_single_name_weight=settings.max_single_name_weight,
+            )
+        except InsufficientHistoryError:
+            return StrategyDecision.hold(
+                reason_codes=("warmup", "momentum_v1"),
+                strategy_fingerprint="momentum-v1",
+            )
+        return StrategyDecision.rebalance(
+            weights,
+            reason_codes=("daily_rebalance", "momentum_v1"),
+            strategy_fingerprint="momentum-v1",
+        )
+
+    return momentum
 
 
 def _target_weights(
@@ -95,6 +124,55 @@ def backtest_command(args: argparse.Namespace) -> int:
         expected_symbols=expected_symbols,
     )
     print(result.equity_curve.to_csv())
+    return 0
+
+
+def backtest_v2_command(args: argparse.Namespace) -> int:
+    """Run V2 only from a verified, immutable local catalog version."""
+
+    settings = Settings.from_env()
+    entry, bars, _ = LocalDataCatalog(settings.data_path).read_verified_version(
+        dataset=args.dataset,
+        data_version=args.data_version,
+    )
+    expected_symbols = universe_symbols()
+    catalog_symbols = normalize_expected_symbols(entry.expected_symbols)
+    if catalog_symbols != expected_symbols:
+        raise DataValidationError("V2 catalog universe does not match the frozen strategy registry")
+    strategy = DiversifiedRiskStrategy()
+    runner_fingerprint = strategy_fingerprint(strategy.spec, strategy.universe)
+    result = DailyEventBacktester(
+        slippage_bps=settings.slippage_bps,
+        commission_per_share=settings.commission_per_share,
+        commission_minimum=settings.commission_minimum,
+    ).run(
+        bars,
+        strategy,
+        expected_symbols=expected_symbols,
+        expected_strategy_fingerprint=runner_fingerprint,
+    )
+    for decision in result.decisions_by_execution_session.values():
+        if decision.action == "rebalance":
+            validate_decision_evidence(decision, strategy.spec, strategy.universe)
+    curve = result.equity_curve
+    payload = {
+        "canonical_bar_sha256": entry.sha256,
+        "data_version": entry.data_version,
+        "dataset": entry.dataset,
+        "final_portfolio_value": float(curve.iloc[-1]["portfolio_value"]),
+        "first_execution_session": curve.index.min().date().isoformat(),
+        "backtest_engine_sha256": hashlib.sha256(Path(backtest_module.__file__).read_bytes()).hexdigest(),
+        "last_execution_session": curve.index.max().date().isoformat(),
+        "parquet_sha256": entry.parquet_sha256,
+        "rows": len(bars),
+        "strategy_fingerprint": runner_fingerprint,
+        "strategy_id": "diversified-risk-v2",
+        "strategy_implementation_sha256": implementation_sha256(),
+        "total_transaction_costs": float(curve["transaction_costs"].sum()),
+        "total_turnover": float(curve["turnover"].sum()),
+        "universe_sha256": universe_fingerprint(),
+    }
+    print(json.dumps(payload, sort_keys=True))
     return 0
 
 
@@ -263,6 +341,11 @@ def main() -> int:
     backtest.add_argument("--symbols", nargs="+", required=True)
     backtest.add_argument("--strategy", choices=("equal-weight", "momentum"), default="equal-weight")
     backtest.set_defaults(func=backtest_command)
+
+    backtest_v2 = subparsers.add_parser("backtest-v2")
+    backtest_v2.add_argument("--dataset", required=True)
+    backtest_v2.add_argument("--data-version", required=True)
+    backtest_v2.set_defaults(func=backtest_v2_command)
 
     dry_run = subparsers.add_parser("dry-run")
     dry_run.add_argument("--bars", type=Path, required=True)

@@ -158,3 +158,11 @@ def test_cli_momentum_warmup_cannot_become_a_liquidation_dry_run(monkeypatch, tm
     with pytest.raises(InsufficientHistoryError):
         cli.main()
     assert Ledger(db_path).approvals() == []
+
+
+@pytest.mark.parametrize("command", ["plan", "dry-run"])
+def test_v2_strategy_is_rejected_by_plan_and_dry_run(monkeypatch, command) -> None:
+    monkeypatch.setattr(sys, "argv", ["quant", command, "--strategy", "diversified-risk-v2"])
+
+    with pytest.raises(SystemExit):
+        cli.main()

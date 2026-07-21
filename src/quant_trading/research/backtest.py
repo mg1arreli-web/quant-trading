@@ -2,23 +2,98 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Literal
 
 import pandas as pd
 
 from ..calendar import session_open, sessions_in_range
-from ..data.validation import normalize_expected_symbols, require_all_sessions_complete, visible_as_of
-from ..errors import DataValidationError, InsufficientHistoryError
+from ..data.validation import normalize_expected_symbols, require_all_sessions_complete
+from ..errors import DataValidationError, FutureDataError
 
-WeightFunction = Callable[[pd.DataFrame], dict[str, Decimal]]
+
+@dataclass(frozen=True)
+class StrategyContext:
+    """Information available for a D-1 decision executed at the D open."""
+
+    history: pd.DataFrame
+    decision_session: pd.Timestamp
+    execution_session: pd.Timestamp
+
+
+@dataclass(frozen=True)
+class StrategyDecision:
+    """An explicit hold or rebalance instruction for the research engine."""
+
+    action: Literal["hold", "rebalance"]
+    targets: tuple[tuple[str, Decimal], ...]
+    reason_codes: tuple[str, ...]
+    strategy_fingerprint: str
+    evidence: tuple[tuple[str, str], ...] = ()
+
+    @classmethod
+    def hold(
+        cls,
+        *,
+        reason_codes: tuple[str, ...],
+        strategy_fingerprint: str,
+        evidence: Mapping[str, object] | None = None,
+    ) -> "StrategyDecision":
+        return cls(
+            action="hold",
+            targets=(),
+            reason_codes=reason_codes,
+            strategy_fingerprint=strategy_fingerprint,
+            evidence=tuple(sorted((key, str(value)) for key, value in (evidence or {}).items())),
+        )
+
+    @classmethod
+    def rebalance(
+        cls,
+        weights: Mapping[str, Decimal],
+        *,
+        reason_codes: tuple[str, ...],
+        strategy_fingerprint: str,
+        evidence: Mapping[str, object] | None = None,
+    ) -> "StrategyDecision":
+        return cls(
+            action="rebalance",
+            targets=tuple(sorted(weights.items())),
+            reason_codes=reason_codes,
+            strategy_fingerprint=strategy_fingerprint,
+            evidence=tuple(sorted((key, str(value)) for key, value in (evidence or {}).items())),
+        )
+
+    def weight_map(self) -> dict[str, Decimal]:
+        return dict(self.targets)
+
+    def evidence_map(self) -> dict[str, str]:
+        return dict(self.evidence)
+
+
+WeightFunction = Callable[[StrategyContext], StrategyDecision]
+
+_DECIMAL_RECONSTRUCTION_ABSOLUTE_TOLERANCE = Decimal("1e-12")
+_DECIMAL_RECONSTRUCTION_RELATIVE_TOLERANCE = Decimal("1e-24")
+
+
+def _decimal_reconstruction_matches(reconstructed: Decimal, actual: Decimal) -> bool:
+    scale = max(abs(reconstructed), abs(actual), Decimal("1"))
+    tolerance = max(
+        _DECIMAL_RECONSTRUCTION_ABSOLUTE_TOLERANCE,
+        scale * _DECIMAL_RECONSTRUCTION_RELATIVE_TOLERANCE,
+    )
+    return abs(reconstructed - actual) <= tolerance
 
 
 @dataclass(frozen=True)
 class BacktestResult:
     equity_curve: pd.DataFrame
     weights_by_execution_session: dict[pd.Timestamp, dict[str, Decimal]]
+    decisions_by_execution_session: dict[pd.Timestamp, StrategyDecision]
+    net_contributions: pd.DataFrame
 
 
 class DailyEventBacktester:
@@ -54,12 +129,15 @@ class DailyEventBacktester:
         strategy: WeightFunction,
         *,
         expected_symbols: Collection[str] | None = None,
+        expected_strategy_fingerprint: str | None = None,
     ) -> BacktestResult:
         if expected_symbols is None:
             raise DataValidationError("expected_symbols is required for a backtest")
         expected_universe = normalize_expected_symbols(expected_symbols)
         checked = require_all_sessions_complete(bars, expected_symbols=expected_universe)
         sessions = list(checked["session"].drop_duplicates().sort_values())
+        rows_per_session = len(expected_universe)
+        latest_available_by_session = checked.groupby("session", sort=True)["available_at"].max().cummax()
         observed_dates = tuple(session.date() for session in sessions)
         calendar_dates = sessions_in_range(observed_dates[0], observed_dates[-1])
         if observed_dates != calendar_dates:
@@ -81,7 +159,10 @@ class DailyEventBacktester:
         cash = self.initial_capital
         holdings: dict[str, Decimal] = {}
         rows: list[dict[str, object]] = []
+        contribution_rows: list[dict[str, object]] = []
         weights_by_session: dict[pd.Timestamp, dict[str, Decimal]] = {}
+        decisions_by_session: dict[pd.Timestamp, StrategyDecision] = {}
+        prior_end_value = self.initial_capital
 
         for session_index, execution_session in enumerate(sessions[1:], start=1):
             day_rows = checked[checked["session"] == execution_session].set_index("symbol")
@@ -89,14 +170,47 @@ class DailyEventBacktester:
             decision_ts = pd.Timestamp(session_open(execution_session.date()))
             opens = {symbol: Decimal(str(day_rows.loc[symbol, "open"])) for symbol in day_rows.index}
             closes = {symbol: Decimal(str(day_rows.loc[symbol, "close"])) for symbol in day_rows.index}
+            previous_rows = checked[checked["session"] == previous_session].set_index("symbol")
+            previous_closes = {
+                symbol: Decimal(str(previous_rows.loc[symbol, "close"])) for symbol in previous_rows.index
+            }
+            opening_holdings = dict(holdings)
             marked_holdings = (holdings.get(symbol, Decimal("0")) * opens[symbol] for symbol in opens)
             pretrade_value = cash + sum(marked_holdings, Decimal("0"))
-            history = checked[checked["session"] <= previous_session]
-            visible_history = visible_as_of(history, decision_ts.to_pydatetime())
-            try:
-                weights = strategy(visible_history)
-            except InsufficientHistoryError:
-                # A valid warm-up period means no rebalance—not an implicit liquidation.
+            history = checked.iloc[: session_index * rows_per_session].copy()
+            if latest_available_by_session.loc[previous_session] > decision_ts:
+                future = history[history["available_at"] > decision_ts]
+                examples = future[["symbol", "session", "available_at"]].head(3).to_dict("records")
+                raise FutureDataError(f"data unavailable at decision time: {examples}")
+            decision = strategy(
+                StrategyContext(
+                    history=history,
+                    decision_session=previous_session,
+                    execution_session=execution_session,
+                )
+            )
+            if not isinstance(decision, StrategyDecision):
+                raise DataValidationError("strategy must return an explicit StrategyDecision")
+            if decision.action not in ("hold", "rebalance"):
+                raise DataValidationError(f"strategy returned an unsupported action: {decision.action!r}")
+            if not decision.strategy_fingerprint:
+                raise DataValidationError("strategy decision fingerprint cannot be empty")
+            if (
+                expected_strategy_fingerprint is not None
+                and decision.strategy_fingerprint != expected_strategy_fingerprint
+            ):
+                raise DataValidationError("strategy decision fingerprint does not match the runner specification")
+            if not decision.reason_codes or any(not reason for reason in decision.reason_codes):
+                raise DataValidationError("strategy decision must include non-empty reason codes")
+            if len(decision.evidence_map()) != len(decision.evidence):
+                raise DataValidationError("strategy decision evidence keys must be unique")
+            if any(not key or not value for key, value in decision.evidence):
+                raise DataValidationError("strategy decision evidence must contain non-empty keys and values")
+            decisions_by_session[execution_session] = decision
+
+            if decision.action == "hold":
+                if decision.targets:
+                    raise DataValidationError("a hold decision cannot include target weights")
                 weights_by_session[execution_session] = {}
                 missing_close = set(holdings).difference(closes)
                 if missing_close:
@@ -104,6 +218,11 @@ class DailyEventBacktester:
                 end_value = cash + sum(
                     (quantity * closes[symbol] for symbol, quantity in holdings.items()), Decimal("0")
                 )
+                contributions = {
+                    symbol: opening_holdings.get(symbol, Decimal("0"))
+                    * (closes[symbol] - previous_closes[symbol])
+                    for symbol in expected_universe
+                }
                 current_gross = (
                     sum((quantity * opens[symbol] for symbol, quantity in holdings.items()), Decimal("0"))
                     / pretrade_value
@@ -118,12 +237,29 @@ class DailyEventBacktester:
                         "portfolio_value": float(end_value),
                         "cash": float(cash),
                         "gross_exposure": float(current_gross),
+                        "target_gross_exposure": None,
                         "turnover": 0.0,
                         "transaction_costs": 0.0,
+                        "strategy_action": decision.action,
+                        "reason_codes": "|".join(decision.reason_codes),
+                        "strategy_fingerprint": decision.strategy_fingerprint,
                     }
                 )
+                contribution_rows.append({"execution_session": execution_session, **contributions})
+                if not _decimal_reconstruction_matches(
+                    sum(contributions.values(), Decimal("0")),
+                    end_value - prior_end_value,
+                ):
+                    raise DataValidationError(
+                        "per-symbol contribution reconstruction does not match portfolio value on "
+                        f"{execution_session.date().isoformat()}"
+                    )
+                prior_end_value = end_value
                 continue
 
+            weights = decision.weight_map()
+            if len(weights) != len(decision.targets):
+                raise DataValidationError("strategy returned duplicate target symbols")
             if any(symbol not in day_rows.index for symbol in weights):
                 raise DataValidationError("strategy returned a symbol without an executable opening bar")
             for symbol, weight in weights.items():
@@ -145,6 +281,7 @@ class DailyEventBacktester:
             all_symbols = set(holdings).union(target_holdings)
             total_costs = Decimal("0")
             traded_notional = Decimal("0")
+            costs_by_symbol = {symbol: Decimal("0") for symbol in expected_universe}
             for symbol in all_symbols:
                 if symbol not in opens:
                     raise DataValidationError(f"cannot rebalance {symbol}: execution price missing")
@@ -161,6 +298,7 @@ class DailyEventBacktester:
                 cash -= delta * execution_price + commission
                 traded_notional += abs(delta) * opens[symbol]
                 total_costs += abs(delta) * abs(execution_price - opens[symbol]) + commission
+                costs_by_symbol[symbol] += abs(delta) * abs(execution_price - opens[symbol]) + commission
                 holdings[symbol] = target_holdings.get(symbol, Decimal("0"))
 
             if cash < 0:
@@ -178,6 +316,12 @@ class DailyEventBacktester:
                 if post_trade_value > 0
                 else Decimal("0")
             )
+            contributions = {
+                symbol: opening_holdings.get(symbol, Decimal("0")) * (opens[symbol] - previous_closes[symbol])
+                + holdings.get(symbol, Decimal("0")) * (closes[symbol] - opens[symbol])
+                - costs_by_symbol[symbol]
+                for symbol in expected_universe
+            }
             rows.append(
                 {
                     "execution_session": execution_session,
@@ -189,7 +333,25 @@ class DailyEventBacktester:
                     "target_gross_exposure": float(sum(weights.values(), Decimal("0"))),
                     "turnover": float(traded_notional / pretrade_value) if pretrade_value > 0 else 0.0,
                     "transaction_costs": float(total_costs),
+                    "strategy_action": decision.action,
+                    "reason_codes": "|".join(decision.reason_codes),
+                    "strategy_fingerprint": decision.strategy_fingerprint,
                 }
             )
+            contribution_rows.append({"execution_session": execution_session, **contributions})
+            if not _decimal_reconstruction_matches(
+                sum(contributions.values(), Decimal("0")),
+                end_value - prior_end_value,
+            ):
+                raise DataValidationError(
+                    "per-symbol contribution reconstruction does not match portfolio value on "
+                    f"{execution_session.date().isoformat()}"
+                )
+            prior_end_value = end_value
 
-        return BacktestResult(pd.DataFrame(rows).set_index("execution_session"), weights_by_session)
+        return BacktestResult(
+            pd.DataFrame(rows).set_index("execution_session"),
+            weights_by_session,
+            decisions_by_session,
+            pd.DataFrame(contribution_rows).set_index("execution_session"),
+        )

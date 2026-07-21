@@ -14,7 +14,8 @@ import pandas as pd
 
 from quant_trading.config import Settings
 from quant_trading.data.validation import canonical_bars_sha256, normalize_expected_symbols
-from quant_trading.research.backtest import DailyEventBacktester
+from quant_trading.errors import InsufficientHistoryError
+from quant_trading.research.backtest import DailyEventBacktester, StrategyContext, StrategyDecision
 from quant_trading.strategy.benchmarks import equal_weight, momentum_shadow_weights
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
@@ -56,13 +57,32 @@ def _metrics(curve: pd.DataFrame) -> dict[str, Decimal | int]:
 def _strategy(name: str, symbols: tuple[str, ...], settings: Settings):
     gross = min(settings.max_gross_exposure, settings.max_single_name_weight * Decimal(len(symbols)))
     if name == "Equal weight":
-        return lambda _: equal_weight(list(symbols), gross)
-    return lambda history: momentum_shadow_weights(
-        history,
-        lookback=20,
-        gross_exposure=gross,
-        max_single_name_weight=settings.max_single_name_weight,
-    )
+        return lambda _: StrategyDecision.rebalance(
+            equal_weight(list(symbols), gross),
+            reason_codes=("daily_rebalance", "equal_weight_v1"),
+            strategy_fingerprint="equal-weight-v1",
+        )
+
+    def momentum(context: StrategyContext) -> StrategyDecision:
+        try:
+            weights = momentum_shadow_weights(
+                context.history,
+                lookback=20,
+                gross_exposure=gross,
+                max_single_name_weight=settings.max_single_name_weight,
+            )
+        except InsufficientHistoryError:
+            return StrategyDecision.hold(
+                reason_codes=("warmup", "momentum_v1"),
+                strategy_fingerprint="momentum-v1",
+            )
+        return StrategyDecision.rebalance(
+            weights,
+            reason_codes=("daily_rebalance", "momentum_v1"),
+            strategy_fingerprint="momentum-v1",
+        )
+
+    return momentum
 
 
 def render_markdown(bars_path: Path, symbols: Sequence[str]) -> str:

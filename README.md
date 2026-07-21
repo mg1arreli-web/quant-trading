@@ -102,6 +102,26 @@ the date range must be a complete XNYS session sequence.
 
 The synthetic fixture validates clocks, costs, and failure behavior. It is not evidence of alpha.
 
+### Strategy V2.0 research replay
+
+`diversified-risk-v2` is a research-only 25-symbol diversified sleeve strategy. It uses weekly
+rebalancing, inverse-volatility sizing, and a lagged SPY risk scale; 63/126-session trend values are
+retained as shadow evidence and do not select assets. Traditional sectors, insurance, materials,
+energy, gold/commodity proxies, and Treasury/credit ETF proxies are included. Native VIX, futures,
+cash bonds, and options are not represented as if stock bars were equivalent data.
+
+Run it only from the verified frozen catalog:
+
+```bash
+PYTHONPATH=src .venv/bin/python -m quant_trading.cli backtest-v2 \
+  --dataset alpaca_daily_iex_all_eod \
+  --data-version alpaca-iex-v2-25-2022-01-03-to-2026-07-20
+```
+
+The current reproducible result and limitations are in
+`docs/STRATEGY_V2_0_ITERATION_2_RESULTS.md`. Historical screens permit forward shadow comparison only;
+the strategy remains unavailable to `plan` and `dry-run` and cannot submit orders.
+
 ## Ingest read-only Alpaca bars
 
 The adapter imports only `alpaca.data`, requires explicit credentials, requests adjusted daily IEX
