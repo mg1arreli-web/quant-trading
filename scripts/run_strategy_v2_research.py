@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the frozen Strategy V2.0 ablations from a verified local catalog."""
+"""Run the pruned Strategy V2.1 research package from a verified local catalog."""
 
 from __future__ import annotations
 
@@ -488,46 +488,64 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
         raise ValueError("catalog universe does not match frozen V2 registry")
 
     base_spec = DiversifiedRiskSpec()
+    weekly_risk_spec = replace(
+        base_spec,
+        strategy_id="diversified-risk-v2",
+        rebalance_cadence="weekly",
+        use_trend=False,
+        use_inverse_volatility=True,
+        use_risk_state=True,
+    )
     fixed_57_budgets = tuple(
         (sleeve, budget * Decimal("0.95")) for sleeve, budget in base_spec.sleeve_budgets
     )
+    # Pruned V2.1 package: reject binary-trend ablations, keep matched monthly controls,
+    # and retain the frozen weekly V2.0 candidate only as a cadence sensitivity sibling.
     strategies: dict[str, Any] = {
         "daily_equal_weight_v1": DailyEqualWeightStrategy(),
         "daily_momentum_v1": DailyMomentumStrategy(),
-        "diversified_passive_weekly": DiversifiedRiskStrategy(
-            replace(base_spec, use_trend=False, use_inverse_volatility=False, use_risk_state=False)
-        ),
+        "diversified_risk_v2_1": DiversifiedRiskStrategy(base_spec),
+        "diversified_risk_v2_weekly": DiversifiedRiskStrategy(weekly_risk_spec),
         "diversified_passive_monthly": DiversifiedRiskStrategy(
             replace(
                 base_spec,
-                rebalance_cadence="monthly",
+                strategy_id="diversified-passive-monthly",
                 use_trend=False,
                 use_inverse_volatility=False,
                 use_risk_state=False,
             )
         ),
-        "inverse_volatility_weekly": DiversifiedRiskStrategy(
-            replace(base_spec, use_trend=False, use_inverse_volatility=True, use_risk_state=False)
+        "diversified_passive_weekly": DiversifiedRiskStrategy(
+            replace(
+                weekly_risk_spec,
+                strategy_id="diversified-passive-weekly",
+                use_trend=False,
+                use_inverse_volatility=False,
+                use_risk_state=False,
+            )
         ),
-        "inverse_volatility_fixed_57_weekly": DiversifiedRiskStrategy(
+        "inverse_volatility_60_monthly": DiversifiedRiskStrategy(
             replace(
                 base_spec,
-                strategy_id="inverse-volatility-fixed-57-comparator",
-                max_gross_exposure=Decimal("0.57"),
-                sleeve_budgets=fixed_57_budgets,
+                strategy_id="inverse-volatility-60-monthly",
                 use_trend=False,
                 use_inverse_volatility=True,
                 use_risk_state=False,
             )
         ),
-        "inverse_volatility_monthly": DiversifiedRiskStrategy(
-            replace(base_spec, rebalance_cadence="monthly", use_trend=False, use_inverse_volatility=True)
+        "inverse_volatility_60_weekly": DiversifiedRiskStrategy(
+            replace(
+                weekly_risk_spec,
+                strategy_id="inverse-volatility-60-weekly",
+                use_trend=False,
+                use_inverse_volatility=True,
+                use_risk_state=False,
+            )
         ),
         "inverse_volatility_fixed_57_monthly": DiversifiedRiskStrategy(
             replace(
                 base_spec,
-                strategy_id="inverse-volatility-fixed-57-monthly-comparator",
-                rebalance_cadence="monthly",
+                strategy_id="inverse-volatility-fixed-57-monthly",
                 max_gross_exposure=Decimal("0.57"),
                 sleeve_budgets=fixed_57_budgets,
                 use_trend=False,
@@ -535,30 +553,22 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
                 use_risk_state=False,
             )
         ),
-        "diversified_risk_v2": DiversifiedRiskStrategy(base_spec),
-        "trend_equal_weight_weekly": DiversifiedRiskStrategy(
-            replace(base_spec, use_trend=True, use_inverse_volatility=False, use_risk_state=False)
-        ),
-        "trend_inverse_volatility_no_risk_state": DiversifiedRiskStrategy(
-            replace(base_spec, use_trend=True, use_inverse_volatility=True, use_risk_state=False)
-        ),
-        "diversified_trend_rejected": DiversifiedRiskStrategy(
+        "inverse_volatility_fixed_57_weekly": DiversifiedRiskStrategy(
             replace(
-                base_spec,
-                strategy_id="diversified-trend-rejected-ablation",
-                use_trend=True,
+                weekly_risk_spec,
+                strategy_id="inverse-volatility-fixed-57-weekly",
+                max_gross_exposure=Decimal("0.57"),
+                sleeve_budgets=fixed_57_budgets,
+                use_trend=False,
                 use_inverse_volatility=True,
-                use_risk_state=True,
+                use_risk_state=False,
             )
         ),
         "spy_60_weekly": WeeklyBenchmarkStrategy("SPY"),
-        "qqq_60_weekly": WeeklyBenchmarkStrategy("QQQ"),
-        "iwm_60_weekly": WeeklyBenchmarkStrategy("IWM"),
         "spy_60_monthly": WeeklyBenchmarkStrategy("SPY", cadence="monthly"),
     }
 
     raw_results = {name: _run(bars, strategy, settings) for name, strategy in strategies.items()}
-    spy_result = raw_results["spy_60_weekly"]
     strategy_results: dict[str, Any] = {}
     for name, strategy in strategies.items():
         result = raw_results[name]
@@ -583,11 +593,11 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
             if isinstance(strategy, DiversifiedRiskStrategy)
             else strategy.fingerprint,
         }
-        if name in {"diversified_risk_v2", "inverse_volatility_monthly"}:
+        if name in {"diversified_risk_v2_1", "diversified_risk_v2_weekly"}:
             strategy_results[name]["scheduled_decision_factor_evidence"] = _decision_factor_evidence(result)
 
-    zero_cost = _run(bars, strategies["diversified_risk_v2"], settings, zero_cost=True)
-    zero_cost_monthly = _run(bars, strategies["inverse_volatility_monthly"], settings, zero_cost=True)
+    zero_cost = _run(bars, strategies["diversified_risk_v2_1"], settings, zero_cost=True)
+    zero_cost_weekly = _run(bars, strategies["diversified_risk_v2_weekly"], settings, zero_cost=True)
     zero_cost_intervals: dict[str, Any] = {}
     for interval_name, (start, end) in DIAGNOSTIC_INTERVALS.items():
         metrics = _metrics_between(zero_cost.equity_curve, start, end)
@@ -598,50 +608,50 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
         metrics = _metrics_between(zero_cost.equity_curve, boundary)
         metrics.update(_attribution_between(zero_cost, boundary))
         zero_cost_horizons[horizon] = metrics
-    strategy_results["diversified_risk_v2_zero_cost"] = {
-        "decision_diagnostics": _decision_diagnostics(zero_cost, strategies["diversified_risk_v2"]),
+    strategy_results["diversified_risk_v2_1_zero_cost"] = {
+        "decision_diagnostics": _decision_diagnostics(zero_cost, strategies["diversified_risk_v2_1"]),
         "diagnostic_intervals": zero_cost_intervals,
         "reporting_horizons": zero_cost_horizons,
-        "strategy_fingerprint": strategy_fingerprint(base_spec, strategies["diversified_risk_v2"].universe),
+        "strategy_fingerprint": strategy_fingerprint(base_spec, strategies["diversified_risk_v2_1"].universe),
     }
-    monthly_zero_cost_intervals = {
-        interval_name: _metrics_between(zero_cost_monthly.equity_curve, start, end)
+    weekly_zero_cost_intervals = {
+        interval_name: _metrics_between(zero_cost_weekly.equity_curve, start, end)
         for interval_name, (start, end) in DIAGNOSTIC_INTERVALS.items()
     }
-    monthly_zero_cost_horizons = {
-        horizon: _metrics_between(zero_cost_monthly.equity_curve, boundary)
+    weekly_zero_cost_horizons = {
+        horizon: _metrics_between(zero_cost_weekly.equity_curve, boundary)
         for horizon, boundary in REPORTING_BOUNDARIES.items()
     }
-    strategy_results["inverse_volatility_monthly_zero_cost"] = {
-        "decision_diagnostics": _decision_diagnostics(zero_cost_monthly, strategies["inverse_volatility_monthly"]),
-        "diagnostic_intervals": monthly_zero_cost_intervals,
-        "reporting_horizons": monthly_zero_cost_horizons,
+    strategy_results["diversified_risk_v2_weekly_zero_cost"] = {
+        "decision_diagnostics": _decision_diagnostics(zero_cost_weekly, strategies["diversified_risk_v2_weekly"]),
+        "diagnostic_intervals": weekly_zero_cost_intervals,
+        "reporting_horizons": weekly_zero_cost_horizons,
         "strategy_fingerprint": strategy_fingerprint(
-            strategies["inverse_volatility_monthly"].spec,
-            strategies["inverse_volatility_monthly"].universe,
+            strategies["diversified_risk_v2_weekly"].spec,
+            strategies["diversified_risk_v2_weekly"].universe,
         ),
     }
 
-    v2_three_year = strategy_results["diversified_risk_v2"]["reporting_horizons"]["three_years"]
+    candidate_three_year = strategy_results["diversified_risk_v2_1"]["reporting_horizons"]["three_years"]
     momentum_three_year = strategy_results["daily_momentum_v1"]["reporting_horizons"]["three_years"]
-    passive_three_year = strategy_results["diversified_passive_weekly"]["reporting_horizons"]["three_years"]
-    turnover_reduction = 1 - v2_three_year["total_turnover"] / momentum_three_year["total_turnover"]
-    allocation_passed = strategy_results["diversified_risk_v2"]["decision_diagnostics"][
+    passive_three_year = strategy_results["diversified_passive_monthly"]["reporting_horizons"]["three_years"]
+    turnover_reduction = 1 - candidate_three_year["total_turnover"] / momentum_three_year["total_turnover"]
+    allocation_passed = strategy_results["diversified_risk_v2_1"]["decision_diagnostics"][
         "allocation_constraints_passed"
     ]
     cost_reduction_passed = (
-        v2_three_year["modeled_transaction_costs"] < momentum_three_year["modeled_transaction_costs"]
+        candidate_three_year["modeled_transaction_costs"] < momentum_three_year["modeled_transaction_costs"]
     )
-    turnover_cap_passed = v2_three_year["total_turnover"] <= 6.0
+    turnover_cap_passed = candidate_three_year["total_turnover"] <= 3.0
     turnover_reduction_passed = turnover_reduction >= 0.70
     sharpe_screen_passed = (
-        v2_three_year["annualized_sharpe"] >= passive_three_year["annualized_sharpe"] - 0.10
+        candidate_three_year["annualized_sharpe"] >= passive_three_year["annualized_sharpe"] - 0.10
     )
     drawdown_screen_passed = (
-        abs(v2_three_year["maximum_drawdown"]) <= 0.8 * abs(passive_three_year["maximum_drawdown"])
+        abs(candidate_three_year["maximum_drawdown"]) <= 0.8 * abs(passive_three_year["maximum_drawdown"])
     )
     diagnostic_returns_positive = all(
-        strategy_results["diversified_risk_v2"]["diagnostic_intervals"][interval]["total_return"] > 0
+        strategy_results["diversified_risk_v2_1"]["diagnostic_intervals"][interval]["total_return"] > 0
         for interval in ("post_warmup_2022_2023", "calendar_2024", "stress_2025_2026")
     )
     ready_for_forward_shadow = all(
@@ -657,17 +667,20 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
     )
     promotion_assessment = {
         "allocation_constraints_passed": allocation_passed,
+        "candidate": "diversified_risk_v2_1",
         "diagnostic_interval_returns_positive": diagnostic_returns_positive,
         "drawdown_formula": "abs(candidate_dd) <= 0.8 * abs(passive_dd)",
         "drawdown_screen_passed": drawdown_screen_passed,
         "historically_selected_on_same_sample": True,
+        "matched_passive_control": "diversified_passive_monthly",
         "modeled_costs_below_daily_momentum": cost_reduction_passed,
         "promote_beyond_research": False,
         "ready_for_forward_shadow": ready_for_forward_shadow,
         "requires_forward_evidence": True,
         "sharpe_formula": "candidate_sharpe >= passive_sharpe - 0.10",
         "sharpe_screen_passed": sharpe_screen_passed,
-        "turnover_at_most_6x": turnover_cap_passed,
+        "strategy_id": base_spec.strategy_id,
+        "turnover_at_most_3x": turnover_cap_passed,
         "turnover_reduction": turnover_reduction,
         "turnover_reduction_at_least_70_percent": turnover_reduction_passed,
     }
@@ -693,47 +706,49 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
             "slippage_bps": str(settings.slippage_bps),
         },
         "cadence_sensitivity": {
-            "monthly_candidate": "inverse_volatility_monthly",
+            "monthly_candidate": "diversified_risk_v2_1",
+            "weekly_sibling": "diversified_risk_v2_weekly",
             "monthly_matched_controls": [
                 "diversified_passive_monthly",
                 "inverse_volatility_fixed_57_monthly",
+                "inverse_volatility_60_monthly",
                 "spy_60_monthly",
             ],
             "candidate_monthly_vs_weekly_bootstrap": _paired_block_bootstrap(
-                raw_results["inverse_volatility_monthly"],
-                raw_results["diversified_risk_v2"],
+                raw_results["diversified_risk_v2_1"],
+                raw_results["diversified_risk_v2_weekly"],
                 REPORTING_BOUNDARIES["three_years"],
             ),
             "monthly_vs_passive_bootstrap": _paired_block_bootstrap(
-                raw_results["inverse_volatility_monthly"],
+                raw_results["diversified_risk_v2_1"],
                 raw_results["diversified_passive_monthly"],
                 REPORTING_BOUNDARIES["three_years"],
             ),
             "monthly_vs_fixed_57_bootstrap": _paired_block_bootstrap(
-                raw_results["inverse_volatility_monthly"],
+                raw_results["diversified_risk_v2_1"],
                 raw_results["inverse_volatility_fixed_57_monthly"],
                 REPORTING_BOUNDARIES["three_years"],
             ),
         },
         "historical_uncertainty": {
             "candidate_vs_diversified_passive": _paired_block_bootstrap(
-                raw_results["diversified_risk_v2"],
-                raw_results["diversified_passive_weekly"],
+                raw_results["diversified_risk_v2_1"],
+                raw_results["diversified_passive_monthly"],
                 REPORTING_BOUNDARIES["three_years"],
             ),
             "candidate_vs_fixed_57_inverse_volatility": _paired_block_bootstrap(
-                raw_results["diversified_risk_v2"],
-                raw_results["inverse_volatility_fixed_57_weekly"],
+                raw_results["diversified_risk_v2_1"],
+                raw_results["inverse_volatility_fixed_57_monthly"],
                 REPORTING_BOUNDARIES["three_years"],
             ),
             "candidate_vs_inverse_volatility_60": _paired_block_bootstrap(
-                raw_results["diversified_risk_v2"],
-                raw_results["inverse_volatility_weekly"],
+                raw_results["diversified_risk_v2_1"],
+                raw_results["inverse_volatility_60_monthly"],
                 REPORTING_BOUNDARIES["three_years"],
             ),
             "candidate_vs_spy_60": _paired_block_bootstrap(
-                raw_results["diversified_risk_v2"],
-                spy_result,
+                raw_results["diversified_risk_v2_1"],
+                raw_results["spy_60_monthly"],
                 REPORTING_BOUNDARIES["three_years"],
             ),
         },
@@ -741,13 +756,13 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
         "research_runner_sha256": research_runner_sha256(),
         "regime_decomposition": {
             "relative_to_fixed_57_inverse_volatility": _regime_decomposition(
-                raw_results["diversified_risk_v2"],
-                raw_results["inverse_volatility_fixed_57_weekly"],
+                raw_results["diversified_risk_v2_1"],
+                raw_results["inverse_volatility_fixed_57_monthly"],
                 REPORTING_BOUNDARIES["three_years"],
             ),
             "relative_to_spy_60": _regime_decomposition(
-                raw_results["diversified_risk_v2"],
-                spy_result,
+                raw_results["diversified_risk_v2_1"],
+                raw_results["spy_60_monthly"],
                 REPORTING_BOUNDARIES["three_years"],
             ),
         },

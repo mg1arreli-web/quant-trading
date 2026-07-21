@@ -27,8 +27,8 @@ def make_context(
     observations: int = 127,
     direction: float = 1.0,
     spy_direction: float | None = None,
-    decision_session: str = "2026-01-16",
-    execution_session: str = "2026-01-20",
+    decision_session: str = "2026-01-30",
+    execution_session: str = "2026-02-02",
     omit_symbol: str | None = None,
 ) -> StrategyContext:
     sessions = pd.bdate_range(end=decision_session, periods=observations, tz="UTC")
@@ -58,8 +58,8 @@ def test_v2_universe_and_budgets_are_frozen() -> None:
 
     assert len(V2_UNIVERSE) == 25
     assert len(tradable_members()) == 22
-    assert spec.strategy_id == "diversified-risk-v2"
-    assert spec.rebalance_cadence == "weekly"
+    assert spec.strategy_id == "diversified-risk-v2.1"
+    assert spec.rebalance_cadence == "monthly"
     assert spec.use_trend is False
     assert sum(dict(spec.sleeve_budgets).values(), Decimal("0")) == Decimal("0.60")
     assert {member.symbol for member in V2_UNIVERSE if member.role == "benchmark_only"} == {
@@ -76,15 +76,25 @@ def test_v2_requires_127_closes_for_126_session_return() -> None:
     assert "requires_127_closes" in decision.reason_codes
 
 
-def test_v2_holds_inside_same_iso_week() -> None:
+def test_v2_holds_inside_same_month_by_default() -> None:
     decision = DiversifiedRiskStrategy()(make_context(decision_session="2026-01-20", execution_session="2026-01-21"))
+
+    assert decision.action == "hold"
+    assert decision.reason_codes == ("scheduled_hold", "monthly_cadence")
+
+
+def test_v2_weekly_cadence_holds_inside_same_iso_week() -> None:
+    strategy = DiversifiedRiskStrategy(
+        replace(DiversifiedRiskSpec(), rebalance_cadence="weekly", strategy_id="diversified-risk-v2")
+    )
+    decision = strategy(make_context(decision_session="2026-01-20", execution_session="2026-01-21"))
 
     assert decision.action == "hold"
     assert decision.reason_codes == ("scheduled_hold", "weekly_cadence")
 
 
 def test_v2_monthly_cadence_holds_within_month_and_rebalances_at_boundary() -> None:
-    strategy = DiversifiedRiskStrategy(replace(DiversifiedRiskSpec(), rebalance_cadence="monthly"))
+    strategy = DiversifiedRiskStrategy()
 
     hold = strategy(make_context(decision_session="2026-01-20", execution_session="2026-01-21"))
     rebalance = strategy(make_context(decision_session="2026-01-30", execution_session="2026-02-02"))
@@ -148,8 +158,10 @@ def test_v2_schedule_validator_rejects_warmup_rebalance_forgery(cadence) -> None
 
 
 def test_v2_monthly_and_weekly_fingerprints_are_distinct() -> None:
-    weekly = strategy_fingerprint(DiversifiedRiskSpec())
-    monthly = strategy_fingerprint(replace(DiversifiedRiskSpec(), rebalance_cadence="monthly"))
+    monthly = strategy_fingerprint(DiversifiedRiskSpec())
+    weekly = strategy_fingerprint(
+        replace(DiversifiedRiskSpec(), strategy_id="diversified-risk-v2", rebalance_cadence="weekly")
+    )
 
     assert weekly != monthly
 
@@ -161,12 +173,29 @@ def test_v2_monthly_and_weekly_fingerprints_are_distinct() -> None:
         pytest.param("2026-12-31", "2027-01-04", id="iso-year-boundary"),
     ],
 )
-def test_v2_rebalances_once_week_changes(decision_session, execution_session) -> None:
-    decision = DiversifiedRiskStrategy()(
+def test_v2_weekly_rebalances_once_week_changes(decision_session, execution_session) -> None:
+    strategy = DiversifiedRiskStrategy(
+        replace(
+            DiversifiedRiskSpec(),
+            strategy_id="diversified-risk-v2",
+            rebalance_cadence="weekly",
+        )
+    )
+    decision = strategy(
         make_context(decision_session=decision_session, execution_session=execution_session)
     )
 
     assert decision.action == "rebalance"
+    assert sum(decision.weight_map().values(), Decimal("0")) == Decimal("0.60")
+
+
+def test_v2_default_monthly_rebalances_at_month_boundary() -> None:
+    decision = DiversifiedRiskStrategy()(
+        make_context(decision_session="2026-01-30", execution_session="2026-02-02")
+    )
+
+    assert decision.action == "rebalance"
+    assert "monthly_rebalance" in decision.reason_codes
     assert sum(decision.weight_map().values(), Decimal("0")) == Decimal("0.60")
 
 
@@ -183,7 +212,7 @@ def test_v2_scheduled_decision_persists_shadow_factors_and_risk_inputs() -> None
     evidence = decision.evidence_map()
 
     assert evidence["trend_filter_enabled"] == "False"
-    assert evidence["rebalance_cadence"] == "weekly"
+    assert evidence["rebalance_cadence"] == "monthly"
     assert Decimal(evidence["risk_scale"]) == Decimal("0.50")
     assert float(evidence["target_gross"]) == pytest.approx(0.30)
     for symbol in universe_symbols():
@@ -208,7 +237,7 @@ def test_v2_scheduled_decision_persists_shadow_factors_and_risk_inputs() -> None
         ("spy_volatility_20", "-0.01", "volatility evidence must be non-negative"),
         ("spy_volatility_20", "NaN", "must be finite"),
         ("rebalance_cadence", "daily", "must be weekly or monthly"),
-        ("rebalance_cadence", "monthly", "does not match the strategy specification"),
+        ("rebalance_cadence", "weekly", "does not match the strategy specification"),
     ],
 )
 def test_v2_decision_evidence_cannot_contradict_execution(key, value, message) -> None:

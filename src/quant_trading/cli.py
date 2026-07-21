@@ -174,7 +174,7 @@ def backtest_v2_command(args: argparse.Namespace) -> int:
         "parquet_sha256": entry.parquet_sha256,
         "rows": len(bars),
         "strategy_fingerprint": runner_fingerprint,
-        "strategy_id": "diversified-risk-v2",
+        "strategy_id": strategy.spec.strategy_id,
         "strategy_implementation_sha256": implementation_sha256(),
         "total_transaction_costs": float(curve["transaction_costs"].sum()),
         "total_turnover": float(curve["turnover"].sum()),

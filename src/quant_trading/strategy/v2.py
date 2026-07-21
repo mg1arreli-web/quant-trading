@@ -1,4 +1,4 @@
-"""Typed V2.0 research universe and diversified trend strategy."""
+"""Typed V2.1 research universe and diversified risk strategy."""
 
 from __future__ import annotations
 
@@ -118,8 +118,8 @@ V2_UNIVERSE: tuple[UniverseMember, ...] = (
 
 @dataclass(frozen=True)
 class DiversifiedRiskSpec:
-    strategy_id: str = "diversified-risk-v2"
-    rebalance_cadence: Literal["weekly", "monthly"] = "weekly"
+    strategy_id: str = "diversified-risk-v2.1"
+    rebalance_cadence: Literal["weekly", "monthly"] = "monthly"
     short_lookback: int = 63
     long_lookback: int = 126
     allocation_volatility_lookback: int = 63

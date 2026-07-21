@@ -102,13 +102,13 @@ the date range must be a complete XNYS session sequence.
 
 The synthetic fixture validates clocks, costs, and failure behavior. It is not evidence of alpha.
 
-### Strategy V2.0 research replay
+### Strategy V2.1 research replay
 
-`diversified-risk-v2` is a research-only 25-symbol diversified sleeve strategy. It uses weekly
-rebalancing, inverse-volatility sizing, and a lagged SPY risk scale; 63/126-session trend values are
-retained as shadow evidence and do not select assets. Traditional sectors, insurance, materials,
-energy, gold/commodity proxies, and Treasury/credit ETF proxies are included. Native VIX, futures,
-cash bonds, and options are not represented as if stock bars were equivalent data.
+`diversified-risk-v2.1` is the pruned research-only default: monthly rebalancing, inverse-volatility
+sleeve sizing, and a lagged SPY risk scale on the frozen 25-symbol registry. Binary trend gating remains
+rejected and is not part of the candidate. The weekly V2.0 path is retained only as a cadence
+sensitivity sibling. Native VIX, futures, cash bonds, and options are not treated as stock-bar
+equivalents.
 
 Run it only from the verified frozen catalog:
 
@@ -119,12 +119,11 @@ QUANT_DB_PATH=data/ledger-v2-strategy-v2.sqlite3 \
   --data-version alpaca-iex-v2-25-2022-01-03-to-2026-07-20
 ```
 
-Use the dedicated ledger path because a stale V1 database is rejected rather than migrated implicitly.
-The frozen weekly result and monthly cadence sensitivity are in
-`docs/STRATEGY_V2_0_ITERATION_2_RESULTS.md` and
-`docs/STRATEGY_V2_0_ITERATION_3_CADENCE_RESULTS.md`. Historical screens permit forward shadow
-comparison only; the weekly strategy remains the default research candidate, is unavailable to `plan`
-and `dry-run`, and cannot submit orders.
+Use a dedicated ledger path because a stale schema is rejected rather than migrated implicitly.
+V2.0 historical evidence remains in `docs/STRATEGY_V2_0_*`. The V2.1 freeze, results, and forward-shadow
+protocol are in `docs/STRATEGY_V2_1_PLAN.md`, `docs/STRATEGY_V2_1_RESULTS.md`, and
+`docs/STRATEGY_V2_1_FORWARD_SHADOW_PROTOCOL.md`. Historical readiness authorizes only forward shadow
+comparison; the strategy is unavailable to `plan` and `dry-run` and cannot submit orders.
 
 ## Ingest read-only Alpaca bars
 

@@ -57,7 +57,7 @@ def test_cli_backtest_v2_uses_verified_catalog_and_fresh_ledger(monkeypatch, tmp
     output = json.loads(capsys.readouterr().out)
     assert output["dataset"] == "v2-fixture"
     assert output["final_portfolio_value"] == 100_000.0
-    assert output["strategy_id"] == "diversified-risk-v2"
+    assert output["strategy_id"] == "diversified-risk-v2.1"
     Ledger(tmp_path / "fresh-ledger.sqlite3").verify_integrity()
 
 
@@ -210,7 +210,7 @@ def test_cli_momentum_warmup_cannot_become_a_liquidation_dry_run(monkeypatch, tm
 
 @pytest.mark.parametrize("command", ["plan", "dry-run"])
 def test_v2_strategy_is_rejected_by_plan_and_dry_run(monkeypatch, command) -> None:
-    monkeypatch.setattr(sys, "argv", ["quant", command, "--strategy", "diversified-risk-v2"])
+    monkeypatch.setattr(sys, "argv", ["quant", command, "--strategy", "diversified-risk-v2.1"])
 
     with pytest.raises(SystemExit):
         cli.main()
