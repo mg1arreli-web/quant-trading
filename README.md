@@ -113,14 +113,18 @@ cash bonds, and options are not represented as if stock bars were equivalent dat
 Run it only from the verified frozen catalog:
 
 ```bash
-PYTHONPATH=src .venv/bin/python -m quant_trading.cli backtest-v2 \
+QUANT_DB_PATH=data/ledger-v2-strategy-v2.sqlite3 \
+  PYTHONPATH=src .venv/bin/python -m quant_trading.cli backtest-v2 \
   --dataset alpaca_daily_iex_all_eod \
   --data-version alpaca-iex-v2-25-2022-01-03-to-2026-07-20
 ```
 
-The current reproducible result and limitations are in
-`docs/STRATEGY_V2_0_ITERATION_2_RESULTS.md`. Historical screens permit forward shadow comparison only;
-the strategy remains unavailable to `plan` and `dry-run` and cannot submit orders.
+Use the dedicated ledger path because a stale V1 database is rejected rather than migrated implicitly.
+The frozen weekly result and monthly cadence sensitivity are in
+`docs/STRATEGY_V2_0_ITERATION_2_RESULTS.md` and
+`docs/STRATEGY_V2_0_ITERATION_3_CADENCE_RESULTS.md`. Historical screens permit forward shadow
+comparison only; the weekly strategy remains the default research candidate, is unavailable to `plan`
+and `dry-run`, and cannot submit orders.
 
 ## Ingest read-only Alpaca bars
 

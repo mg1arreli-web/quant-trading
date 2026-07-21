@@ -10,15 +10,40 @@ import pytest
 
 from quant_trading.config import Settings
 from quant_trading.errors import DataValidationError
-from quant_trading.research.backtest import BacktestResult, StrategyDecision
+from quant_trading.research.backtest import BacktestResult, StrategyContext, StrategyDecision
 from quant_trading.strategy.v2 import DiversifiedRiskStrategy, universe_symbols
 from scripts.run_strategy_v2_research import (
+    WeeklyBenchmarkStrategy,
     _metrics_between,
     _paired_block_bootstrap,
     _run,
     benchmark_implementation_sha256,
     research_runner_sha256,
 )
+
+
+def test_monthly_spy_comparator_uses_calendar_month_boundaries() -> None:
+    strategy = WeeklyBenchmarkStrategy("SPY", cadence="monthly")
+
+    hold = strategy(
+        StrategyContext(
+            history=pd.DataFrame(),
+            decision_session=pd.Timestamp("2024-12-27", tz="UTC"),
+            execution_session=pd.Timestamp("2024-12-30", tz="UTC"),
+        )
+    )
+    rebalance = strategy(
+        StrategyContext(
+            history=pd.DataFrame(),
+            decision_session=pd.Timestamp("2024-12-31", tz="UTC"),
+            execution_session=pd.Timestamp("2025-01-02", tz="UTC"),
+        )
+    )
+
+    assert hold.action == "hold"
+    assert hold.reason_codes == ("scheduled_hold", "monthly_cadence")
+    assert rebalance.action == "rebalance"
+    assert rebalance.reason_codes == ("monthly_rebalance", "matched_spy")
 
 
 def test_metrics_include_a_session_date_boundary_and_use_its_prior_close() -> None:

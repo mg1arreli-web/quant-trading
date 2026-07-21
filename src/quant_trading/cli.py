@@ -41,6 +41,7 @@ from .strategy.v2 import (
     universe_fingerprint,
     universe_symbols,
     validate_decision_evidence,
+    validate_decision_schedule,
 )
 
 
@@ -151,7 +152,14 @@ def backtest_v2_command(args: argparse.Namespace) -> int:
         expected_symbols=expected_symbols,
         expected_strategy_fingerprint=runner_fingerprint,
     )
-    for decision in result.decisions_by_execution_session.values():
+    for execution_session, decision in result.decisions_by_execution_session.items():
+        decision_session = cast(pd.Timestamp, result.equity_curve.at[execution_session, "decision_session"])
+        validate_decision_schedule(
+            decision,
+            strategy.spec,
+            decision_session,
+            execution_session,
+        )
         if decision.action == "rebalance":
             validate_decision_evidence(decision, strategy.spec, strategy.universe)
     curve = result.equity_curve

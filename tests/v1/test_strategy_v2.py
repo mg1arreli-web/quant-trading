@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from quant_trading.errors import DataValidationError
-from quant_trading.research.backtest import StrategyContext
+from quant_trading.research.backtest import StrategyContext, StrategyDecision
 from quant_trading.strategy.v2 import (
     V2_UNIVERSE,
     DiversifiedRiskSpec,
@@ -18,6 +18,7 @@ from quant_trading.strategy.v2 import (
     universe_fingerprint,
     universe_symbols,
     validate_decision_evidence,
+    validate_decision_schedule,
 )
 
 
@@ -58,6 +59,7 @@ def test_v2_universe_and_budgets_are_frozen() -> None:
     assert len(V2_UNIVERSE) == 25
     assert len(tradable_members()) == 22
     assert spec.strategy_id == "diversified-risk-v2"
+    assert spec.rebalance_cadence == "weekly"
     assert spec.use_trend is False
     assert sum(dict(spec.sleeve_budgets).values(), Decimal("0")) == Decimal("0.60")
     assert {member.symbol for member in V2_UNIVERSE if member.role == "benchmark_only"} == {
@@ -79,6 +81,77 @@ def test_v2_holds_inside_same_iso_week() -> None:
 
     assert decision.action == "hold"
     assert decision.reason_codes == ("scheduled_hold", "weekly_cadence")
+
+
+def test_v2_monthly_cadence_holds_within_month_and_rebalances_at_boundary() -> None:
+    strategy = DiversifiedRiskStrategy(replace(DiversifiedRiskSpec(), rebalance_cadence="monthly"))
+
+    hold = strategy(make_context(decision_session="2026-01-20", execution_session="2026-01-21"))
+    rebalance = strategy(make_context(decision_session="2026-01-30", execution_session="2026-02-02"))
+
+    assert hold.action == "hold"
+    assert hold.reason_codes == ("scheduled_hold", "monthly_cadence")
+    assert rebalance.action == "rebalance"
+    assert "monthly_rebalance" in rebalance.reason_codes
+    for decision_session, execution_session in (
+        ("2024-12-27", "2024-12-30"),
+        ("2024-12-31", "2025-01-02"),
+        ("2024-02-28", "2024-02-29"),
+        ("2024-02-29", "2024-03-01"),
+    ):
+        decision = strategy(make_context(decision_session=decision_session, execution_session=execution_session))
+        assert decision.action == ("hold" if decision_session[:7] == execution_session[:7] else "rebalance")
+    validate_decision_schedule(
+        hold,
+        strategy.spec,
+        pd.Timestamp("2026-01-20", tz="UTC"),
+        pd.Timestamp("2026-01-21", tz="UTC"),
+    )
+    validate_decision_schedule(
+        rebalance,
+        strategy.spec,
+        pd.Timestamp("2026-01-30", tz="UTC"),
+        pd.Timestamp("2026-02-02", tz="UTC"),
+    )
+
+
+def test_v2_schedule_validator_rejects_forged_cadence_reason() -> None:
+    strategy = DiversifiedRiskStrategy(replace(DiversifiedRiskSpec(), rebalance_cadence="monthly"))
+    decision = strategy(make_context(decision_session="2026-01-30", execution_session="2026-02-02"))
+    forged = replace(decision, reason_codes=("weekly_rebalance", "risk_on"))
+
+    with pytest.raises(DataValidationError, match="cadence boundary"):
+        validate_decision_schedule(
+            forged,
+            strategy.spec,
+            pd.Timestamp("2026-01-30", tz="UTC"),
+            pd.Timestamp("2026-02-02", tz="UTC"),
+        )
+
+
+@pytest.mark.parametrize("cadence", ["weekly", "monthly"])
+def test_v2_schedule_validator_rejects_warmup_rebalance_forgery(cadence) -> None:
+    spec = replace(DiversifiedRiskSpec(), rebalance_cadence=cadence)
+    forged = StrategyDecision.rebalance(
+        {"AAPL": Decimal("0.10")},
+        reason_codes=("warmup", f"{cadence}_cadence"),
+        strategy_fingerprint="forged",
+    )
+
+    with pytest.raises(DataValidationError, match="warmup decisions must be HOLD"):
+        validate_decision_schedule(
+            forged,
+            spec,
+            pd.Timestamp("2026-01-16", tz="UTC"),
+            pd.Timestamp("2026-01-20", tz="UTC"),
+        )
+
+
+def test_v2_monthly_and_weekly_fingerprints_are_distinct() -> None:
+    weekly = strategy_fingerprint(DiversifiedRiskSpec())
+    monthly = strategy_fingerprint(replace(DiversifiedRiskSpec(), rebalance_cadence="monthly"))
+
+    assert weekly != monthly
 
 
 @pytest.mark.parametrize(
@@ -110,6 +183,7 @@ def test_v2_scheduled_decision_persists_shadow_factors_and_risk_inputs() -> None
     evidence = decision.evidence_map()
 
     assert evidence["trend_filter_enabled"] == "False"
+    assert evidence["rebalance_cadence"] == "weekly"
     assert Decimal(evidence["risk_scale"]) == Decimal("0.50")
     assert float(evidence["target_gross"]) == pytest.approx(0.30)
     for symbol in universe_symbols():
@@ -133,6 +207,8 @@ def test_v2_scheduled_decision_persists_shadow_factors_and_risk_inputs() -> None
         ("spy_return_126", "0", "does not match the per-symbol factor"),
         ("spy_volatility_20", "-0.01", "volatility evidence must be non-negative"),
         ("spy_volatility_20", "NaN", "must be finite"),
+        ("rebalance_cadence", "daily", "must be weekly or monthly"),
+        ("rebalance_cadence", "monthly", "does not match the strategy specification"),
     ],
 )
 def test_v2_decision_evidence_cannot_contradict_execution(key, value, message) -> None:
@@ -285,6 +361,7 @@ def test_v2_universe_rejects_identity_and_capacity_violations() -> None:
         {"max_gross_exposure": Decimal("0")},
         {"max_gross_exposure": Decimal("1.01"), "sleeve_budgets": (("growth", Decimal("1.01")),)},
         {"cash_return": Decimal("0.01")},
+        {"rebalance_cadence": "daily"},
         {"allocation_volatility_lookback": 127},
         {"risk_volatility_lookback": 127},
         {"sleeve_budgets": (("growth", Decimal("0.30")), ("growth", Decimal("0.30")))},

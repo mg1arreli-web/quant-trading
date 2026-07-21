@@ -38,6 +38,7 @@ from quant_trading.strategy.v2 import (
     universe_fingerprint,
     universe_symbols,
     validate_decision_evidence,
+    validate_decision_schedule,
 )
 
 DEFAULT_DATASET = "alpaca_daily_iex_all_eod"
@@ -99,21 +100,30 @@ class DailyMomentumStrategy:
 
 
 class WeeklyBenchmarkStrategy:
-    def __init__(self, symbol: str) -> None:
+    def __init__(self, symbol: str, cadence: str = "weekly") -> None:
+        if cadence not in {"weekly", "monthly"}:
+            raise ValueError("benchmark cadence must be weekly or monthly")
         self.symbol = symbol
-        self.fingerprint = f"weekly-{symbol.lower()}-60-v1"
+        self.cadence = cadence
+        self.fingerprint = f"{cadence}-{symbol.lower()}-60-v1"
 
     def __call__(self, context: StrategyContext) -> StrategyDecision:
         previous = context.decision_session.isocalendar()
         current = context.execution_session.isocalendar()
-        if (previous.year, previous.week) == (current.year, current.week):
+        same_period = (
+            (context.decision_session.year, context.decision_session.month)
+            == (context.execution_session.year, context.execution_session.month)
+            if self.cadence == "monthly"
+            else (previous.year, previous.week) == (current.year, current.week)
+        )
+        if same_period:
             return StrategyDecision.hold(
-                reason_codes=("scheduled_hold", "weekly_cadence"),
+                reason_codes=("scheduled_hold", f"{self.cadence}_cadence"),
                 strategy_fingerprint=self.fingerprint,
             )
         return StrategyDecision.rebalance(
             {self.symbol: Decimal("0.60")},
-            reason_codes=("weekly_rebalance", f"matched_{self.symbol.lower()}"),
+            reason_codes=(f"{self.cadence}_rebalance", f"matched_{self.symbol.lower()}"),
             strategy_fingerprint=self.fingerprint,
         )
 
@@ -320,6 +330,12 @@ def _decision_factor_evidence(result: BacktestResult) -> list[dict[str, Any]]:
     ]
 
 
+def _strategy_cadence(strategy: Any) -> str:
+    if isinstance(strategy, DiversifiedRiskStrategy):
+        return strategy.spec.rebalance_cadence
+    return str(getattr(strategy, "cadence", "weekly"))
+
+
 def _daily_returns(curve: pd.DataFrame) -> pd.Series:
     values = curve["portfolio_value"].astype(float)
     previous = values.shift(1)
@@ -453,7 +469,10 @@ def _run(
         expected_strategy_fingerprint=fingerprint,
     )
     if is_canonical_v2:
-        for decision in result.decisions_by_execution_session.values():
+        sessions = tuple(pd.Timestamp(session) for session in sorted(bars["session"].unique()))
+        decision_sessions = {execution: sessions[index - 1] for index, execution in enumerate(sessions) if index > 0}
+        for execution_session, decision in result.decisions_by_execution_session.items():
+            validate_decision_schedule(decision, strategy.spec, decision_sessions[execution_session], execution_session)
             if decision.action == "rebalance":
                 validate_decision_evidence(decision, strategy.spec, strategy.universe)
     return result
@@ -478,6 +497,15 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
         "diversified_passive_weekly": DiversifiedRiskStrategy(
             replace(base_spec, use_trend=False, use_inverse_volatility=False, use_risk_state=False)
         ),
+        "diversified_passive_monthly": DiversifiedRiskStrategy(
+            replace(
+                base_spec,
+                rebalance_cadence="monthly",
+                use_trend=False,
+                use_inverse_volatility=False,
+                use_risk_state=False,
+            )
+        ),
         "inverse_volatility_weekly": DiversifiedRiskStrategy(
             replace(base_spec, use_trend=False, use_inverse_volatility=True, use_risk_state=False)
         ),
@@ -485,6 +513,21 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
             replace(
                 base_spec,
                 strategy_id="inverse-volatility-fixed-57-comparator",
+                max_gross_exposure=Decimal("0.57"),
+                sleeve_budgets=fixed_57_budgets,
+                use_trend=False,
+                use_inverse_volatility=True,
+                use_risk_state=False,
+            )
+        ),
+        "inverse_volatility_monthly": DiversifiedRiskStrategy(
+            replace(base_spec, rebalance_cadence="monthly", use_trend=False, use_inverse_volatility=True)
+        ),
+        "inverse_volatility_fixed_57_monthly": DiversifiedRiskStrategy(
+            replace(
+                base_spec,
+                strategy_id="inverse-volatility-fixed-57-monthly-comparator",
+                rebalance_cadence="monthly",
                 max_gross_exposure=Decimal("0.57"),
                 sleeve_budgets=fixed_57_budgets,
                 use_trend=False,
@@ -511,6 +554,7 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
         "spy_60_weekly": WeeklyBenchmarkStrategy("SPY"),
         "qqq_60_weekly": WeeklyBenchmarkStrategy("QQQ"),
         "iwm_60_weekly": WeeklyBenchmarkStrategy("IWM"),
+        "spy_60_monthly": WeeklyBenchmarkStrategy("SPY", cadence="monthly"),
     }
 
     raw_results = {name: _run(bars, strategy, settings) for name, strategy in strategies.items()}
@@ -518,17 +562,18 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
     strategy_results: dict[str, Any] = {}
     for name, strategy in strategies.items():
         result = raw_results[name]
+        matched_spy_result = raw_results[f"spy_60_{_strategy_cadence(strategy)}"]
         diagnostic_intervals: dict[str, Any] = {}
         for interval_name, (start, end) in DIAGNOSTIC_INTERVALS.items():
             metrics = _metrics_between(result.equity_curve, start, end)
             metrics.update(_attribution_between(result, start, end))
-            metrics["relative_to_spy_60"] = _relative_metrics_between(result, spy_result, start, end)
+            metrics["relative_to_spy_60"] = _relative_metrics_between(result, matched_spy_result, start, end)
             diagnostic_intervals[interval_name] = metrics
         reporting_horizons: dict[str, Any] = {}
         for horizon, boundary in REPORTING_BOUNDARIES.items():
             metrics = _metrics_between(result.equity_curve, boundary)
             metrics.update(_attribution_between(result, boundary))
-            metrics["relative_to_spy_60"] = _relative_metrics_between(result, spy_result, boundary)
+            metrics["relative_to_spy_60"] = _relative_metrics_between(result, matched_spy_result, boundary)
             reporting_horizons[horizon] = metrics
         strategy_results[name] = {
             "decision_diagnostics": _decision_diagnostics(result, strategy),
@@ -538,10 +583,11 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
             if isinstance(strategy, DiversifiedRiskStrategy)
             else strategy.fingerprint,
         }
-        if name == "diversified_risk_v2":
+        if name in {"diversified_risk_v2", "inverse_volatility_monthly"}:
             strategy_results[name]["scheduled_decision_factor_evidence"] = _decision_factor_evidence(result)
 
     zero_cost = _run(bars, strategies["diversified_risk_v2"], settings, zero_cost=True)
+    zero_cost_monthly = _run(bars, strategies["inverse_volatility_monthly"], settings, zero_cost=True)
     zero_cost_intervals: dict[str, Any] = {}
     for interval_name, (start, end) in DIAGNOSTIC_INTERVALS.items():
         metrics = _metrics_between(zero_cost.equity_curve, start, end)
@@ -557,6 +603,23 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
         "diagnostic_intervals": zero_cost_intervals,
         "reporting_horizons": zero_cost_horizons,
         "strategy_fingerprint": strategy_fingerprint(base_spec, strategies["diversified_risk_v2"].universe),
+    }
+    monthly_zero_cost_intervals = {
+        interval_name: _metrics_between(zero_cost_monthly.equity_curve, start, end)
+        for interval_name, (start, end) in DIAGNOSTIC_INTERVALS.items()
+    }
+    monthly_zero_cost_horizons = {
+        horizon: _metrics_between(zero_cost_monthly.equity_curve, boundary)
+        for horizon, boundary in REPORTING_BOUNDARIES.items()
+    }
+    strategy_results["inverse_volatility_monthly_zero_cost"] = {
+        "decision_diagnostics": _decision_diagnostics(zero_cost_monthly, strategies["inverse_volatility_monthly"]),
+        "diagnostic_intervals": monthly_zero_cost_intervals,
+        "reporting_horizons": monthly_zero_cost_horizons,
+        "strategy_fingerprint": strategy_fingerprint(
+            strategies["inverse_volatility_monthly"].spec,
+            strategies["inverse_volatility_monthly"].universe,
+        ),
     }
 
     v2_three_year = strategy_results["diversified_risk_v2"]["reporting_horizons"]["three_years"]
@@ -628,6 +691,29 @@ def run_research(dataset: str, data_version: str) -> dict[str, Any]:
             "commission_per_share": str(settings.commission_per_share),
             "initial_capital": str(INITIAL_CAPITAL),
             "slippage_bps": str(settings.slippage_bps),
+        },
+        "cadence_sensitivity": {
+            "monthly_candidate": "inverse_volatility_monthly",
+            "monthly_matched_controls": [
+                "diversified_passive_monthly",
+                "inverse_volatility_fixed_57_monthly",
+                "spy_60_monthly",
+            ],
+            "candidate_monthly_vs_weekly_bootstrap": _paired_block_bootstrap(
+                raw_results["inverse_volatility_monthly"],
+                raw_results["diversified_risk_v2"],
+                REPORTING_BOUNDARIES["three_years"],
+            ),
+            "monthly_vs_passive_bootstrap": _paired_block_bootstrap(
+                raw_results["inverse_volatility_monthly"],
+                raw_results["diversified_passive_monthly"],
+                REPORTING_BOUNDARIES["three_years"],
+            ),
+            "monthly_vs_fixed_57_bootstrap": _paired_block_bootstrap(
+                raw_results["inverse_volatility_monthly"],
+                raw_results["inverse_volatility_fixed_57_monthly"],
+                REPORTING_BOUNDARIES["three_years"],
+            ),
         },
         "historical_uncertainty": {
             "candidate_vs_diversified_passive": _paired_block_bootstrap(

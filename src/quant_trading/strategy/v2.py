@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 
@@ -119,6 +119,7 @@ V2_UNIVERSE: tuple[UniverseMember, ...] = (
 @dataclass(frozen=True)
 class DiversifiedRiskSpec:
     strategy_id: str = "diversified-risk-v2"
+    rebalance_cadence: Literal["weekly", "monthly"] = "weekly"
     short_lookback: int = 63
     long_lookback: int = 126
     allocation_volatility_lookback: int = 63
@@ -145,6 +146,8 @@ class DiversifiedRiskSpec:
     )
 
     def __post_init__(self) -> None:
+        if self.rebalance_cadence not in {"weekly", "monthly"}:
+            raise ValueError("rebalance_cadence must be weekly or monthly")
         if self.short_lookback < 2 or self.long_lookback <= self.short_lookback:
             raise ValueError("trend lookbacks must be ordered and at least two sessions")
         if self.allocation_volatility_lookback < 2 or self.risk_volatility_lookback < 2:
@@ -188,6 +191,7 @@ class DiversifiedRiskSpec:
 
 @dataclass(frozen=True)
 class DiversifiedRiskDecisionEvidence:
+    rebalance_cadence: Literal["weekly", "monthly"]
     budget_gross: Decimal
     risk_scale: Decimal
     risk_state_gross_limit: Decimal
@@ -238,6 +242,7 @@ def strategy_fingerprint(
             "implementation_sha256": implementation_sha256(),
             "spec": {
                 "strategy_id": spec.strategy_id,
+                "rebalance_cadence": spec.rebalance_cadence,
                 "short_lookback": spec.short_lookback,
                 "long_lookback": spec.long_lookback,
                 "allocation_volatility_lookback": spec.allocation_volatility_lookback,
@@ -281,6 +286,7 @@ def validate_decision_evidence(
     evidence = decision.evidence_map()
     symbols = universe_symbols(universe)
     scalar_keys = {
+        "rebalance_cadence",
         "budget_gross",
         "risk_scale",
         "risk_state_gross_limit",
@@ -300,10 +306,15 @@ def validate_decision_evidence(
         unexpected = sorted(set(evidence).difference(required_keys))
         raise DataValidationError(f"V2 decision evidence key mismatch: missing={missing} unexpected={unexpected}")
 
+    cadence = evidence["rebalance_cadence"]
+    if cadence not in {"weekly", "monthly"}:
+        raise DataValidationError("V2 rebalance_cadence evidence must be weekly or monthly")
+    parsed_cadence = cast(Literal["weekly", "monthly"], cadence)
     trend_flag = evidence["trend_filter_enabled"]
     if trend_flag not in {"True", "False"}:
         raise DataValidationError("V2 trend_filter_enabled evidence must be True or False")
     parsed = DiversifiedRiskDecisionEvidence(
+        rebalance_cadence=parsed_cadence,
         budget_gross=_evidence_decimal(evidence, "budget_gross"),
         risk_scale=_evidence_decimal(evidence, "risk_scale"),
         risk_state_gross_limit=_evidence_decimal(evidence, "risk_state_gross_limit"),
@@ -323,6 +334,8 @@ def validate_decision_evidence(
         raise DataValidationError("V2 target_gross evidence does not match executable weights")
     if parsed.budget_gross != spec.max_gross_exposure:
         raise DataValidationError("V2 budget_gross evidence does not match the strategy specification")
+    if parsed.rebalance_cadence != spec.rebalance_cadence:
+        raise DataValidationError("V2 rebalance_cadence evidence does not match the strategy specification")
     risk_reasons = set(decision.reason_codes).intersection({"risk_on", "risk_off", "risk_state_disabled"})
     if len(risk_reasons) != 1:
         raise DataValidationError("V2 decision must contain exactly one risk-state reason")
@@ -348,6 +361,54 @@ def validate_decision_evidence(
     if parsed.spy_volatility_20 < 0 or any(value < 0 for _, value in parsed.allocation_volatility):
         raise DataValidationError("V2 volatility evidence must be non-negative")
     return parsed
+
+
+def validate_decision_schedule(
+    decision: StrategyDecision,
+    spec: DiversifiedRiskSpec,
+    decision_session: date,
+    execution_session: date,
+) -> None:
+    """Reconcile cadence reason codes with the actual D-1 to D execution sessions."""
+
+    if "warmup" in decision.reason_codes:
+        if decision.action != "hold":
+            raise DataValidationError("V2 warmup decisions must be HOLD")
+        return
+    if spec.rebalance_cadence == "monthly":
+        same_period = (execution_session.year, execution_session.month) == (
+            decision_session.year,
+            decision_session.month,
+        )
+    else:
+        same_period = (execution_session.isocalendar().year, execution_session.isocalendar().week) == (
+            decision_session.isocalendar().year,
+            decision_session.isocalendar().week,
+        )
+    cadence_reasons = {
+        "weekly_cadence",
+        "monthly_cadence",
+        "weekly_rebalance",
+        "monthly_rebalance",
+    }
+    observed_cadence_reasons = set(decision.reason_codes).intersection(cadence_reasons)
+    if len(observed_cadence_reasons) != 1:
+        raise DataValidationError("V2 decision must contain exactly one cadence reason")
+    cadence_reason = f"{spec.rebalance_cadence}_cadence"
+    rebalance_reason = f"{spec.rebalance_cadence}_rebalance"
+    if same_period:
+        if decision.action != "hold" or cadence_reason not in decision.reason_codes:
+            raise DataValidationError(
+                "V2 decision action does not match its cadence period: "
+                f"cadence={spec.rebalance_cadence} action={decision.action} reason_codes={decision.reason_codes} "
+                f"decision_session={decision_session} execution_session={execution_session}"
+            )
+    elif decision.action != "rebalance" or rebalance_reason not in decision.reason_codes:
+        raise DataValidationError(
+            "V2 decision action does not match its cadence boundary: "
+            f"cadence={spec.rebalance_cadence} action={decision.action} reason_codes={decision.reason_codes} "
+            f"decision_session={decision_session} execution_session={execution_session}"
+        )
 
 
 def _allocate_capped(
@@ -418,9 +479,15 @@ class DiversifiedRiskStrategy:
     def __call__(self, context: StrategyContext) -> StrategyDecision:
         current_iso = context.execution_session.isocalendar()
         previous_iso = context.decision_session.isocalendar()
-        if (current_iso.year, current_iso.week) == (previous_iso.year, previous_iso.week):
+        same_cadence_period = (
+            (context.execution_session.year, context.execution_session.month)
+            == (context.decision_session.year, context.decision_session.month)
+            if self.spec.rebalance_cadence == "monthly"
+            else (current_iso.year, current_iso.week) == (previous_iso.year, previous_iso.week)
+        )
+        if same_cadence_period:
             return StrategyDecision.hold(
-                reason_codes=("scheduled_hold", "weekly_cadence"),
+                reason_codes=("scheduled_hold", f"{self.spec.rebalance_cadence}_cadence"),
                 strategy_fingerprint=self.fingerprint,
             )
 
@@ -462,7 +529,7 @@ class DiversifiedRiskStrategy:
         risk_reason = "risk_on" if risk_on else "risk_off"
         if not self.spec.use_risk_state:
             risk_reason = "risk_state_disabled"
-        reasons = ["weekly_rebalance", risk_reason]
+        reasons = [f"{self.spec.rebalance_cadence}_rebalance", risk_reason]
         budgets = dict(self.spec.sleeve_budgets)
         weights: dict[str, Decimal] = {}
         for sleeve, base_budget in self.spec.sleeve_budgets:
@@ -505,6 +572,7 @@ class DiversifiedRiskStrategy:
         if not weights:
             reasons.append("all_trends_inactive")
         evidence: dict[str, object] = {
+            "rebalance_cadence": self.spec.rebalance_cadence,
             "budget_gross": self.spec.max_gross_exposure,
             "risk_scale": risk_scale,
             "risk_state_gross_limit": self.spec.max_gross_exposure * risk_scale,

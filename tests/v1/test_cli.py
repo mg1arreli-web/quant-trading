@@ -1,16 +1,64 @@
 from __future__ import annotations
 
+import json
 import sys
 from datetime import date
 from decimal import Decimal
 
+import pandas as pd
 import pytest
 
 from quant_trading import cli
+from quant_trading.data.catalog import LocalDataCatalog
 from quant_trading.domain import PortfolioSnapshot, PositionSnapshot
 from quant_trading.errors import InsufficientHistoryError
 from quant_trading.ledger import Ledger
 from quant_trading.services import default_decision_timestamp
+from quant_trading.strategy.v2 import universe_symbols
+
+
+def test_cli_backtest_v2_uses_verified_catalog_and_fresh_ledger(monkeypatch, tmp_path, capsys) -> None:
+    sessions = pd.to_datetime(["2026-01-02", "2026-01-05"], utc=True)
+    rows = [
+        {
+            "session": session,
+            "symbol": symbol,
+            "open": 100.0,
+            "close": 100.0,
+            "volume": 1_000_000,
+            "available_at": session + pd.Timedelta(hours=21),
+        }
+        for session in sessions
+        for symbol in universe_symbols()
+    ]
+    data_path = tmp_path / "catalog"
+    LocalDataCatalog(data_path).write_bars(
+        pd.DataFrame(rows),
+        dataset="v2-fixture",
+        data_version="two-sessions",
+        expected_symbols=universe_symbols(),
+    )
+    monkeypatch.setenv("QUANT_DATA_PATH", str(data_path))
+    monkeypatch.setenv("QUANT_DB_PATH", str(tmp_path / "fresh-ledger.sqlite3"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "quant",
+            "backtest-v2",
+            "--dataset",
+            "v2-fixture",
+            "--data-version",
+            "two-sessions",
+        ],
+    )
+
+    assert cli.main() == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["dataset"] == "v2-fixture"
+    assert output["final_portfolio_value"] == 100_000.0
+    assert output["strategy_id"] == "diversified-risk-v2"
+    Ledger(tmp_path / "fresh-ledger.sqlite3").verify_integrity()
 
 
 def test_cli_dry_run_records_atomic_bootstrap_bundle(monkeypatch, tmp_path, bars, capsys) -> None:
