@@ -340,6 +340,59 @@ def _record_run_attempt(
     Ledger(Settings.from_env().db_path).record_run_attempt(attempt)
 
 
+
+def web_command(args: argparse.Namespace) -> int:
+    """Serve the local V2.1 evidence and agent-log dashboard on loopback only."""
+    import uvicorn
+
+    uvicorn.run(
+        "quant_trading.web.app:create_app",
+        factory=True,
+        host="127.0.0.1",
+        port=args.port,
+        access_log=False,
+    )
+    return 0
+
+
+def agent_log_command(args: argparse.Namespace) -> int:
+    """Append or list local Codex/agent activity logs without contacting vendors."""
+    from .web.agent_log import AgentLogStore
+
+    settings = Settings.from_env()
+    store = AgentLogStore(settings.data_path / "agent-control.sqlite3")
+    if args.agent_action == "list-sessions":
+        print(json.dumps({"sessions": store.list_sessions(limit=args.limit)}, sort_keys=True, indent=2))
+        return 0
+    if args.agent_action == "open":
+        session = store.create_session(title=args.title, source=args.source, metadata={})
+        print(json.dumps(session, sort_keys=True, indent=2))
+        return 0
+    if args.agent_action == "append":
+        event = store.append_event(
+            args.session_id,
+            role=args.role,
+            event_type=args.event_type,
+            summary=args.summary,
+            detail=json.loads(args.detail) if args.detail else {},
+            artifact_paths=args.artifact or [],
+        )
+        print(json.dumps(event, sort_keys=True, indent=2))
+        return 0
+    if args.agent_action == "close":
+        session = store.close_session(args.session_id, status=args.status)
+        print(json.dumps(session, sort_keys=True, indent=2))
+        return 0
+    if args.agent_action == "show":
+        shown = store.get_session(args.session_id)
+        if shown is None:
+            raise DataValidationError(f"unknown agent session: {args.session_id}")
+        events = store.list_events(args.session_id, limit=args.limit)
+        print(json.dumps({"session": shown, "events": events}, sort_keys=True, indent=2))
+        return 0
+    raise DataValidationError(f"unsupported agent-log action: {args.agent_action}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="quant", description="V1.2 research and dry-run evidence CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -382,6 +435,37 @@ def main() -> int:
 
     ledger = subparsers.add_parser("ledger")
     ledger.set_defaults(func=ledger_command)
+
+    web = subparsers.add_parser("web", help="serve the local V2.1 evidence and agent-log dashboard")
+    web.add_argument("--port", type=int, choices=range(1024, 65536), default=8000, metavar="PORT")
+    web.set_defaults(func=web_command)
+
+    agent = subparsers.add_parser("agent-log", help="record or inspect local Codex/agent activity logs")
+    agent_sub = agent.add_subparsers(dest="agent_action", required=True)
+    list_sessions = agent_sub.add_parser("list-sessions")
+    list_sessions.add_argument("--limit", type=int, default=50)
+    list_sessions.set_defaults(func=agent_log_command)
+    open_session = agent_sub.add_parser("open")
+    open_session.add_argument("--title", required=True)
+    open_session.add_argument("--source", default="codex", choices=["codex", "cli", "human", "system"])
+    open_session.set_defaults(func=agent_log_command)
+    append = agent_sub.add_parser("append")
+    append.add_argument("--session-id", required=True)
+    append.add_argument("--role", default="assistant", choices=["user", "assistant", "system", "tool"])
+    append.add_argument("--event-type", required=True)
+    append.add_argument("--summary", required=True)
+    append.add_argument("--detail", default="")
+    append.add_argument("--artifact", action="append", default=[])
+    append.set_defaults(func=agent_log_command)
+    close = agent_sub.add_parser("close")
+    close.add_argument("--session-id", required=True)
+    close.add_argument("--status", default="completed", choices=["completed", "failed", "cancelled"])
+    close.set_defaults(func=agent_log_command)
+    show = agent_sub.add_parser("show")
+    show.add_argument("--session-id", required=True)
+    show.add_argument("--limit", type=int, default=200)
+    show.set_defaults(func=agent_log_command)
+
     args = parser.parse_args()
     handler = cast(Callable[[argparse.Namespace], int], args.func)
     started_at = datetime.now(timezone.utc)

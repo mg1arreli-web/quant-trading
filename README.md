@@ -1,8 +1,9 @@
 # Quant Trading
 
-> **Status — V1.2 evidence core:** deterministic research plans, verified local data artifacts,
-> XNYS-consistent daily backtests, explicit risk approvals, and atomic **dry-run intents only**.
-> Packaged application code cannot submit Alpaca paper or real orders.
+> **Status — V2.1 research + local control plane:** deterministic research plans, verified local data
+> artifacts, Strategy V2.1 monthly diversified-risk freeze, explicit risk approvals, atomic
+> **dry-run intents only**, and a loopback dashboard with Codex/agent activity logs. Packaged
+> application code cannot submit Alpaca paper or real orders.
 
 The original prototype mixed time-leaking research, live factor fetches, direct broker HTTP execution,
 and a scheduler. V1.2 keeps those paths disabled and replaces the V1.1 draft's optional safety helpers
@@ -101,6 +102,46 @@ the date range must be a complete XNYS session sequence.
 ```
 
 The synthetic fixture validates clocks, costs, and failure behavior. It is not evidence of alpha.
+
+
+## Local V2.1 web control plane
+
+The dashboard is a GitHub Primer-inspired React app served by FastAPI on loopback only. It shows:
+
+- Strategy V2.1 path metrics, promotion gates, uncertainty intervals, and sleeve attribution;
+- evidence ledger counts/run attempts (read-only);
+- verified catalog versions and frozen universe;
+- research artifact hashes and strategy docs;
+- **Codex/agent session logs** for the LLM-driven research loop.
+
+Build frontend assets (Node 20+ / pnpm 11):
+
+```bash
+cd frontend
+pnpm install
+pnpm test
+pnpm build
+cd ..
+```
+
+Run the control plane:
+
+```bash
+.venv/bin/quant web --port 8000
+```
+
+Open `http://127.0.0.1:8000`. Remote exposure through the VPS tunnel is out of scope.
+
+Record agent activity from CLI:
+
+```bash
+.venv/bin/quant agent-log open --title "Codex V2.1 investigation" --source codex
+.venv/bin/quant agent-log append --session-id <id> --event-type command --summary "Replayed research package" --artifact data/strategy-v2-research-v2-1.json
+.venv/bin/quant agent-log show --session-id <id>
+.venv/bin/quant agent-log close --session-id <id>
+```
+
+Design notes live in `docs/WEB_CONTROL_PLANE_V2_1_PLAN.md`.
 
 ### Strategy V2.1 research replay
 
