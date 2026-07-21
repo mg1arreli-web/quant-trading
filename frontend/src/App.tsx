@@ -8,6 +8,7 @@ import { CatalogPage } from "./pages/CatalogPage";
 import { AgentLogsPage } from "./pages/AgentLogsPage";
 import { ArtifactsPage } from "./pages/ArtifactsPage";
 import { SafetyPage } from "./pages/SafetyPage";
+import { TradingSummaryPage } from "./pages/TradingSummaryPage";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -26,6 +27,7 @@ export default function App() {
           <Route element={<Layout />}>
             <Route index element={<OverviewPage />} />
             <Route path="strategy" element={<StrategyPage />} />
+            <Route path="trading" element={<TradingSummaryPage />} />
             <Route path="evidence" element={<EvidencePage />} />
             <Route path="catalog" element={<CatalogPage />} />
             <Route path="agent-logs" element={<AgentLogsPage />} />

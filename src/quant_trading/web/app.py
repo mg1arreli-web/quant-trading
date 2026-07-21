@@ -23,6 +23,7 @@ from .evidence import (
     summarize_agent_loop,
 )
 from .models import AgentEventCreate, AgentSessionClose, AgentSessionCreate, HealthResponse
+from .trading import TradingSummaryError, TradingSummaryService
 
 MUTATION_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 DEV_ORIGINS = {"http://127.0.0.1:5173", "http://localhost:5173"}
@@ -71,6 +72,10 @@ def create_app(
         agent_log_path or resolved.data_path / "agent-control.sqlite3"
     )
     app.state.research_artifact = research_artifact or DEFAULT_V21_ARTIFACT
+    app.state.trading = TradingSummaryService(
+        resolved,
+        research_artifact=app.state.research_artifact,
+    )
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(_: Request, error: RequestValidationError) -> JSONResponse:
@@ -305,6 +310,23 @@ def create_app(
     def agent_loop_evidence() -> dict[str, object]:
         items = summarize_agent_loop(Path(".agent-loop"))
         return {"count": len(items), "items": items}
+
+
+    @api.get("/trading/summary")
+    def trading_summary(
+        request: Request,
+        path: str = Query(default="diversified_risk_v2_1"),
+        start: str | None = Query(default=None),
+        end: str | None = Query(default=None),
+        refresh: bool = Query(default=False),
+    ) -> dict[str, object]:
+        service: TradingSummaryService = request.app.state.trading
+        try:
+            return service.summary(path_name=path, start=start, end=end, refresh=refresh)
+        except TradingSummaryError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
 
     app.include_router(api)
 

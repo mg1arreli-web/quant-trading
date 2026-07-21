@@ -7,11 +7,13 @@ import {
   ShieldCheck,
   LayoutDashboard,
   LineChart,
+  TrendingUp,
 } from "lucide-react";
 
 const links = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
   { to: "/strategy", label: "Strategy V2.1", icon: LineChart },
+  { to: "/trading", label: "Trading Summary", icon: TrendingUp },
   { to: "/evidence", label: "Evidence", icon: FileText },
   { to: "/catalog", label: "Catalog", icon: Boxes },
   { to: "/agent-logs", label: "Agent Logs", icon: MessagesSquare },
