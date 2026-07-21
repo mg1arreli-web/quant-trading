@@ -189,6 +189,43 @@ class DiversifiedRiskSpec:
             raise ValueError("sleeve budgets must sum to max_gross_exposure")
 
 
+
+def _scale_sleeve_budgets(
+    budgets: tuple[tuple[str, Decimal], ...],
+    *,
+    max_gross_exposure: Decimal,
+) -> tuple[tuple[str, Decimal], ...]:
+    """Rescale sleeve budgets so they sum exactly to ``max_gross_exposure``."""
+    current = sum((budget for _, budget in budgets), Decimal("0"))
+    if current <= 0:
+        raise ValueError("cannot scale empty sleeve budgets")
+    scale = max_gross_exposure / current
+    scaled = tuple((name, (budget * scale)) for name, budget in budgets)
+    # Fix residual decimal drift on the last sleeve.
+    total = sum((budget for _, budget in scaled), Decimal("0"))
+    if total != max_gross_exposure:
+        last_name, last_budget = scaled[-1]
+        scaled = scaled[:-1] + ((last_name, last_budget + (max_gross_exposure - total)),)
+    return scaled
+
+
+def full_activation_spec() -> DiversifiedRiskSpec:
+    """More offensive research profile: near-full gross, mild risk-off, weekly cadence."""
+    base = DiversifiedRiskSpec()
+    max_gross = Decimal("0.98")
+    return DiversifiedRiskSpec(
+        strategy_id="diversified-risk-full-activation",
+        rebalance_cadence="weekly",
+        risk_off_scale=Decimal("0.90"),
+        max_single_name_weight=Decimal("0.25"),
+        max_gross_exposure=max_gross,
+        use_trend=False,
+        use_inverse_volatility=True,
+        use_risk_state=True,
+        sleeve_budgets=_scale_sleeve_budgets(base.sleeve_budgets, max_gross_exposure=max_gross),
+    )
+
+
 @dataclass(frozen=True)
 class DiversifiedRiskDecisionEvidence:
     rebalance_cadence: Literal["weekly", "monthly"]
