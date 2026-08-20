@@ -55,10 +55,125 @@ def client(tmp_path: Path) -> TestClient:
         ),
         encoding="utf-8",
     )
+    v3_artifact = settings.data_path / "strategy-v3-1-dynamic.json"
+    selection_snapshot = {
+        "decision_session": "2026-07-30",
+        "execution_session": "2026-07-31",
+        "decision_cutoff": "2026-07-31T13:30:00+00:00",
+        "effective_regime": "risk_on",
+        "candidate_count": 1,
+        "eligible_count": 1,
+        "selected_count": 1,
+        "selection_shortfall": False,
+        "eligible_core_symbols": ["AAPL"],
+        "selected_core_symbols": ["AAPL"],
+        "transition_core_symbols": [],
+        "target_core_symbols": ["AAPL"],
+        "rejected_history": 0,
+        "rejected_price": 0,
+        "rejected_liquidity": 0,
+        "rejected_membership": 0,
+        "membership_uncovered": 1,
+        "membership_mode": "catalog_coverage_only",
+        "availability_mode": "assumed_eod",
+        "gross": 0.12,
+        "gross_limit": 0.98,
+        "turnover": 0.12,
+        "turnover_limit": 0.35,
+        "target_delta_turnover": 0.12,
+        "target_delta_limit": 0.35,
+        "forced_derisk_turnover": 0.0,
+    }
+    metric = {
+        "sessions": 100,
+        "net_return": 0.1,
+        "cagr": 0.1,
+        "sharpe": 0.8,
+        "sortino": 1.0,
+        "max_drawdown": -0.2,
+        "qqq_correlation": 0.6,
+        "qqq_beta": 0.5,
+        "information_ratio_vs_qqq": -0.1,
+        "turnover": 1.2,
+        "transaction_costs": 100.0,
+    }
+    gates = [
+        {"id": gate, "label": gate.title(), "passed": False, "detail": "missing evidence"}
+        for gate in ("data", "universe", "preregistration", "independent_anchor", "evaluation", "shadow")
+    ]
+    v3_artifact.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "generated_at_utc": "2026-08-19T12:00:00+00:00",
+                "strategy_id": "nasdaq-tech-dynamic-v3.1",
+                "fingerprint": "v3-test-fingerprint-1234",
+                "research_status": "research_challenger",
+                "catalog": "test-catalog",
+                "catalog_sha256": "a" * 64,
+                "universe_sha256": "b" * 64,
+                "code_hashes": {
+                    "strategy_implementation_sha256": "c" * 64,
+                    "research_runner_sha256": "d" * 64,
+                    "backtest_engine_sha256": "e" * 64,
+                },
+                "metrics": [
+                    {"label": "candidate", "role": "candidate", **metric},
+                    {"label": "qqq-100", "role": "benchmark", **metric},
+                    {"label": "qqq-60", "role": "benchmark", **metric},
+                ],
+                "selection": {
+                    "latest": selection_snapshot,
+                    "recent": [selection_snapshot],
+                    "shortfall_decisions": 0,
+                    "hard_cap_breaches": 0,
+                },
+                "update_readiness": {
+                    "status": "research_only",
+                    "next_gate": "data",
+                    "all_gates_passed": False,
+                    "auto_promote": False,
+                    "historical_result_eligible_for_promotion": False,
+                    "gates": gates,
+                },
+                "synthetic_put": {
+                    "enabled": False,
+                    "constructed_in_default_path": False,
+                    "promotion_eligible": False,
+                    "limitation": "scenario only",
+                },
+                "universe": {
+                    "policy": "dynamic",
+                    "candidate_symbols": ["AAPL"],
+                    "candidate_count": 1,
+                    "membership_mode": "catalog_coverage_only",
+                    "membership_sha256": None,
+                    "survivorship_bias_removed": False,
+                    "selection_rules": {"min_history_sessions": 252},
+                },
+                "audit": {
+                    "decision": "retain as challenger",
+                    "fixed_findings": ["hard caps"],
+                    "open_limits": ["PIT membership"],
+                },
+                "spec": {
+                    "top_n": 12,
+                    "buffer_keep": 16,
+                    "max_single_name": 0.12,
+                    "turnover_cap": 0.35,
+                    "rebalance_weekdays": [4],
+                    "monthly_cadence": False,
+                    "regime_budgets": {"risk_on": [0.96, 0.0, 0.0, 0.02]},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
     app = create_app(
         settings,
         agent_log_path=tmp_path / "agent-control.sqlite3",
         research_artifact=artifact,
+        strategy_v3_artifact=v3_artifact,
     )
     return TestClient(app)
 
@@ -86,6 +201,47 @@ def test_strategy_v21_detail(client: TestClient) -> None:
     path = client.get("/api/strategy/v2_1/paths/diversified_risk_v2_1")
     assert path.status_code == 200
     assert path.json()["name"] == "diversified_risk_v2_1"
+
+
+def test_strategy_v31_detail(client: TestClient) -> None:
+    response = client.get("/api/strategy/v3_1")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["strategy_id"] == "nasdaq-tech-dynamic-v3.1"
+    assert payload["synthetic_put"]["enabled"] is False
+    assert payload["update_readiness"]["status"] == "research_only"
+
+
+def test_strategy_v31_rejects_scenario_artifact(client: TestClient) -> None:
+    artifact = Path(client.app.state.strategy_v3_artifact)
+    payload = json.loads(artifact.read_text())
+    payload["research_status"] = "scenario_only"
+    payload["synthetic_put"]["enabled"] = True
+    artifact.write_text(json.dumps(payload))
+    response = client.get("/api/strategy/v3_1")
+    assert response.status_code == 409
+
+
+def test_strategy_v31_rejects_forged_local_anchor_pass(client: TestClient) -> None:
+    artifact = Path(client.app.state.strategy_v3_artifact)
+    payload = json.loads(artifact.read_text())
+    for gate in payload["update_readiness"]["gates"]:
+        gate["passed"] = True
+    payload["update_readiness"]["all_gates_passed"] = True
+    payload["update_readiness"]["status"] = "eligible_for_human_promotion_review"
+    artifact.write_text(json.dumps(payload))
+    response = client.get("/api/strategy/v3_1")
+    assert response.status_code == 409
+
+
+def test_overview_uses_metric_role_instead_of_array_order(client: TestClient) -> None:
+    artifact = Path(client.app.state.strategy_v3_artifact)
+    payload = json.loads(artifact.read_text())
+    payload["metrics"] = list(reversed(payload["metrics"]))
+    artifact.write_text(json.dumps(payload))
+    response = client.get("/api/overview")
+    assert response.status_code == 200
+    assert response.json()["strategy_v3_summary"]["candidate"]["role"] == "candidate"
 
 
 def test_agent_session_logging(client: TestClient) -> None:

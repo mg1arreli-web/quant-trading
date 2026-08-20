@@ -5,12 +5,12 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Literal
+from typing import Literal, cast
 
 import pandas as pd
 
 from ..calendar import session_open, sessions_in_range
-from ..data.validation import normalize_expected_symbols, require_all_sessions_complete
+from ..data.validation import normalize_expected_symbols, require_all_sessions_complete, validate_bars
 from ..errors import DataValidationError, FutureDataError
 
 
@@ -130,13 +130,33 @@ class DailyEventBacktester:
         *,
         expected_symbols: Collection[str] | None = None,
         expected_strategy_fingerprint: str | None = None,
+        allow_partial_symbols: Collection[str] = (),
     ) -> BacktestResult:
         if expected_symbols is None:
             raise DataValidationError("expected_symbols is required for a backtest")
         expected_universe = normalize_expected_symbols(expected_symbols)
-        checked = require_all_sessions_complete(bars, expected_symbols=expected_universe)
-        sessions = list(checked["session"].drop_duplicates().sort_values())
-        rows_per_session = len(expected_universe)
+        partial_symbols = set(normalize_expected_symbols(allow_partial_symbols)) if allow_partial_symbols else set()
+        unexpected_partial = partial_symbols.difference(expected_universe)
+        if unexpected_partial:
+            raise DataValidationError(f"partial symbols are outside expected universe: {sorted(unexpected_partial)}")
+        if partial_symbols:
+            checked = validate_bars(bars, expected_symbols=expected_universe)
+            required_each_session = set(expected_universe).difference(partial_symbols)
+            incomplete: list[str] = []
+            for session, session_bars in checked.groupby("session", sort=True):
+                missing_required = sorted(required_each_session.difference(session_bars["symbol"]))
+                if missing_required:
+                    session_timestamp = cast(pd.Timestamp, session)
+                    incomplete.append(
+                        f"{session_timestamp.date().isoformat()} missing={missing_required}"
+                    )
+            if incomplete:
+                raise DataValidationError(f"bars contain incomplete required sessions: {incomplete[:3]}")
+        else:
+            checked = require_all_sessions_complete(bars, expected_symbols=expected_universe)
+        sessions: list[pd.Timestamp] = [
+            pd.Timestamp(value) for value in checked["session"].drop_duplicates().sort_values()
+        ]
         latest_available_by_session = checked.groupby("session", sort=True)["available_at"].max().cummax()
         observed_dates = tuple(session.date() for session in sessions)
         calendar_dates = sessions_in_range(observed_dates[0], observed_dates[-1])
@@ -144,12 +164,14 @@ class DailyEventBacktester:
             observed = set(observed_dates)
             calendar = set(calendar_dates)
             invalid = sorted(observed.difference(calendar))
-            missing = sorted(calendar.difference(observed))
+            missing_calendar = sorted(calendar.difference(observed))
             details: list[str] = []
             if invalid:
                 details.append(f"non-XNYS sessions: {[session.isoformat() for session in invalid]}")
-            if missing:
-                details.append(f"missing XNYS sessions: {[session.isoformat() for session in missing]}")
+            if missing_calendar:
+                details.append(
+                    f"missing XNYS sessions: {[session.isoformat() for session in missing_calendar]}"
+                )
             raise DataValidationError(
                 "backtest sessions must be valid and contiguous XNYS sessions; " + "; ".join(details)
             )
@@ -175,9 +197,12 @@ class DailyEventBacktester:
                 symbol: Decimal(str(previous_rows.loc[symbol, "close"])) for symbol in previous_rows.index
             }
             opening_holdings = dict(holdings)
-            marked_holdings = (holdings.get(symbol, Decimal("0")) * opens[symbol] for symbol in opens)
+            missing_open = set(holdings).difference(opens)
+            if missing_open:
+                raise DataValidationError(f"cannot mark holdings at execution open: {sorted(missing_open)}")
+            marked_holdings = (quantity * opens[symbol] for symbol, quantity in holdings.items())
             pretrade_value = cash + sum(marked_holdings, Decimal("0"))
-            history = checked.iloc[: session_index * rows_per_session].copy()
+            history = checked[checked["session"] <= previous_session].copy()
             if latest_available_by_session.loc[previous_session] > decision_ts:
                 future = history[history["available_at"] > decision_ts]
                 examples = future[["symbol", "session", "available_at"]].head(3).to_dict("records")
@@ -218,11 +243,14 @@ class DailyEventBacktester:
                 end_value = cash + sum(
                     (quantity * closes[symbol] for symbol, quantity in holdings.items()), Decimal("0")
                 )
-                contributions = {
-                    symbol: opening_holdings.get(symbol, Decimal("0"))
-                    * (closes[symbol] - previous_closes[symbol])
-                    for symbol in expected_universe
-                }
+                contributions = {}
+                for symbol in expected_universe:
+                    quantity = opening_holdings.get(symbol, Decimal("0"))
+                    if quantity and (symbol not in closes or symbol not in previous_closes):
+                        raise DataValidationError(f"cannot attribute held symbol with missing bar: {symbol}")
+                    contributions[symbol] = (
+                        quantity * (closes[symbol] - previous_closes[symbol]) if quantity else Decimal("0")
+                    )
                 current_gross = (
                     sum((quantity * opens[symbol] for symbol, quantity in holdings.items()), Decimal("0"))
                     / pretrade_value
@@ -301,6 +329,8 @@ class DailyEventBacktester:
                 costs_by_symbol[symbol] += abs(delta) * abs(execution_price - opens[symbol]) + commission
                 holdings[symbol] = target_holdings.get(symbol, Decimal("0"))
 
+            holdings = {symbol: quantity for symbol, quantity in holdings.items() if quantity != 0}
+
             if cash < 0:
                 raise DataValidationError(
                     "target weights plus transaction costs require implicit borrowing; reduce gross exposure"
@@ -316,12 +346,21 @@ class DailyEventBacktester:
                 if post_trade_value > 0
                 else Decimal("0")
             )
-            contributions = {
-                symbol: opening_holdings.get(symbol, Decimal("0")) * (opens[symbol] - previous_closes[symbol])
-                + holdings.get(symbol, Decimal("0")) * (closes[symbol] - opens[symbol])
-                - costs_by_symbol[symbol]
-                for symbol in expected_universe
-            }
+            contributions = {}
+            for symbol in expected_universe:
+                opening_quantity = opening_holdings.get(symbol, Decimal("0"))
+                closing_quantity = holdings.get(symbol, Decimal("0"))
+                if (opening_quantity or closing_quantity) and (
+                    symbol not in opens or symbol not in closes or (opening_quantity and symbol not in previous_closes)
+                ):
+                    raise DataValidationError(f"cannot attribute traded symbol with missing bar: {symbol}")
+                overnight = (
+                    opening_quantity * (opens[symbol] - previous_closes[symbol])
+                    if opening_quantity
+                    else Decimal("0")
+                )
+                intraday = closing_quantity * (closes[symbol] - opens[symbol]) if closing_quantity else Decimal("0")
+                contributions[symbol] = overnight + intraday - costs_by_symbol[symbol]
             rows.append(
                 {
                     "execution_session": execution_session,

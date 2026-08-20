@@ -164,7 +164,8 @@ def main() -> int:
         "qqq_60_monthly": run(MonthlyBenchmark("QQQ", Decimal("0.60"))),
         "spy_98_monthly": run(MonthlyBenchmark("SPY", Decimal("0.98"))),
         "qqq_98_monthly": run(MonthlyBenchmark("QQQ", Decimal("0.98"))),
-        # Engine rejects exact 1.0 gross with any residual cash/cost edge cases; use 0.99 zero-cost as market-shape proxy.
+        # Engine rejects exact 1.0 gross with any residual cash/cost edge cases;
+        # use 0.99 zero-cost as the market-shape proxy.
         "spy_100_zero_cost": run(MonthlyBenchmark("SPY", Decimal("0.99")), zero_cost=True),
         "qqq_100_zero_cost": run(MonthlyBenchmark("QQQ", Decimal("0.99")), zero_cost=True),
     }
@@ -311,7 +312,9 @@ def main() -> int:
             "catalog_data_version": DATA_VERSION,
             "catalog_canonical_sha256": entry.canonical_sha256,
             "benchmark_notes": {
-                "spy_100_zero_cost": "Market DD shape proxy; costs disabled because 100% gross + commissions can require borrowing.",
+                "spy_100_zero_cost": (
+                    "Market DD shape proxy; costs disabled because 100% gross + commissions can require borrowing."
+                ),
                 "spy_98_monthly": "Costed near-full SPY proxy.",
                 "spy_60_monthly": "Matched-exposure style comparator at 60% gross.",
             },

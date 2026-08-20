@@ -12,7 +12,7 @@ import {
 
 const links = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
-  { to: "/strategy", label: "Strategy V2.1", icon: LineChart },
+  { to: "/strategy", label: "Strategy Lab", icon: LineChart },
   { to: "/trading", label: "Trading Summary", icon: TrendingUp },
   { to: "/evidence", label: "Evidence", icon: FileText },
   { to: "/catalog", label: "Catalog", icon: Boxes },
@@ -25,7 +25,7 @@ export function Layout() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand">Quant · V2.1 Control Plane</div>
+        <div className="brand">Quant · Research Control Plane</div>
         <nav className="nav">
           {links.map(({ to, label, icon: Icon }) => (
             <NavLink key={to} to={to} end={to === "/"} className={({ isActive }) => (isActive ? "active" : undefined)}>

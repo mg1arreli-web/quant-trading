@@ -14,41 +14,44 @@ export function OverviewPage() {
   if (query.isLoading) return <Loading />;
   if (query.error) return <ErrorBox error={query.error as Error} />;
   const data = query.data!;
-  const three = data.strategy_summary?.candidate_three_year;
-  const promo = data.strategy_summary?.promotion_assessment ?? {};
+  const research = data.strategy_v3_summary;
+  const candidate = research?.candidate;
+  const passedGates = research?.update_readiness.gates.filter((gate) => gate.passed).length ?? 0;
+  const totalGates = research?.update_readiness.gates.length ?? 0;
 
   return (
     <div className="stack">
       <PageHeader
         title="Overview"
-        subtitle="V2.1 research posture, evidence ledger, and recent Codex/agent activity."
+        subtitle="V3.1 research decision, update gates, evidence ledger, and recent agent activity."
         actions={
           <div className="row">
-            <Badge tone={data.strategy_state === "ready" ? "ok" : "warn"}>{data.strategy_state}</Badge>
+            <Badge tone={data.strategy_v3_state === "ready" ? "warn" : "bad"}>{research?.research_status ?? data.strategy_v3_state}</Badge>
             <Badge tone={data.evidence.ledger_state === "ready" ? "ok" : "warn"}>{data.evidence.ledger_state} ledger</Badge>
           </div>
         }
       />
 
       <div className="grid metrics">
-        <Metric label="Strategy" value={data.strategy_summary?.strategy_id ?? "—"} hint={data.strategy_summary?.rebalance_cadence} />
-        <Metric label="3Y return" value={pct(Number(three?.total_return))} />
-        <Metric label="3Y Sharpe" value={num(Number(three?.annualized_sharpe))} />
-        <Metric label="3Y max DD" value={pct(Number(three?.maximum_drawdown))} />
-        <Metric label="Turnover" value={`${num(Number(three?.total_turnover))}x`} />
-        <Metric label="Costs" value={money(Number(three?.modeled_transaction_costs))} />
+        <Metric label="Strategy" value={research?.strategy_id ?? "—"} hint="weekly dynamic selector" />
+        <Metric label="No-put CAGR" value={candidate ? pct(candidate.cagr) : "—"} />
+        <Metric label="Sharpe" value={candidate ? num(candidate.sharpe) : "—"} />
+        <Metric label="Max DD" value={candidate ? pct(candidate.max_drawdown) : "—"} />
+        <Metric label="Replay turnover" value={candidate ? `${num(candidate.turnover)}x` : "—"} />
+        <Metric label="Costs" value={candidate ? money(candidate.transaction_costs) : "—"} />
       </div>
 
       <div className="grid two">
         <div className="card">
-          <h3>Promotion / readiness</h3>
+          <h3>Research decision / readiness</h3>
           <div className="kv">
-            <div>ready_for_forward_shadow</div>
-            <div><Badge tone={promo.ready_for_forward_shadow ? "ok" : "bad"}>{boolLabel(Boolean(promo.ready_for_forward_shadow))}</Badge></div>
-            <div>promote_beyond_research</div>
-            <div><Badge tone={promo.promote_beyond_research ? "bad" : "ok"}>{boolLabel(Boolean(promo.promote_beyond_research))}</Badge></div>
+            <div>decision</div><div><Badge tone="warn">keep as challenger</Badge></div>
+            <div>update gates</div><div>{passedGates}/{totalGates} passed</div>
+            <div>next gate</div><div>{research?.update_readiness.next_gate ?? "—"}</div>
+            <div>hard-cap breaches</div><div>{research?.selection.hard_cap_breaches ?? "—"}</div>
+            <div>synthetic put</div><div>{research?.synthetic_put.enabled ? "scenario" : "not constructed"}</div>
             <div>artifact</div>
-            <div className="mono">{shortHash(data.strategy_summary?.artifact_sha256, 16)}</div>
+            <div className="mono">{shortHash(research?.artifact_sha256, 16)}</div>
             <div>settings fingerprint</div>
             <div className="mono">{shortHash(String(data.settings.settings_fingerprint), 16)}</div>
           </div>

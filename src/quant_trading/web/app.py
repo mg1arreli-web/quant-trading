@@ -15,11 +15,13 @@ from ..strategy.v2 import DiversifiedRiskSpec
 from .agent_log import AgentLogStore
 from .evidence import (
     DEFAULT_V21_ARTIFACT,
+    DEFAULT_V31_ARTIFACT,
     EvidenceReader,
     EvidenceStateError,
     list_research_artifacts,
     list_strategy_docs,
     load_strategy_v21_artifact,
+    load_strategy_v31_artifact,
     summarize_agent_loop,
 )
 from .models import AgentEventCreate, AgentSessionClose, AgentSessionCreate, HealthResponse
@@ -57,9 +59,10 @@ def create_app(
     *,
     agent_log_path: Path | None = None,
     research_artifact: Path | None = None,
+    strategy_v3_artifact: Path | None = None,
 ) -> FastAPI:
     app = FastAPI(
-        title="Quant Trading V2.1 Control Plane",
+        title="Quant Trading Research Control Plane",
         version="0.4.0",
         docs_url=None,
         redoc_url=None,
@@ -72,6 +75,7 @@ def create_app(
         agent_log_path or resolved.data_path / "agent-control.sqlite3"
     )
     app.state.research_artifact = research_artifact or DEFAULT_V21_ARTIFACT
+    app.state.strategy_v3_artifact = strategy_v3_artifact or DEFAULT_V31_ARTIFACT
     app.state.trading = TradingSummaryService(
         resolved,
         research_artifact=app.state.research_artifact,
@@ -124,7 +128,7 @@ def create_app(
             dry_run=resolved.dry_run,
             order_submission_enabled=resolved.order_submission_enabled,
             environment=resolved.environment,
-            detail="Local V2.1 research control plane. Broker submission remains disabled.",
+            detail="Local research control plane. Broker submission remains disabled.",
         )
 
     @api.get("/overview")
@@ -139,6 +143,18 @@ def create_app(
             strategy = None
             strategy_state = "missing"
             strategy_error = str(error)
+        try:
+            strategy_v3 = load_strategy_v31_artifact(request.app.state.strategy_v3_artifact)
+            strategy_v3_state = "ready"
+            strategy_v3_error = None
+        except FileNotFoundError as error:
+            strategy_v3 = None
+            strategy_v3_state = "missing"
+            strategy_v3_error = str(error)
+        except EvidenceStateError as error:
+            strategy_v3 = None
+            strategy_v3_state = "invalid"
+            strategy_v3_error = str(error)
         agent_sessions = _agent_logs(request).list_sessions(limit=8)
         return {
             "settings": {
@@ -164,6 +180,21 @@ def create_app(
                 "promotion_assessment": strategy["promotion_assessment"],
                 "candidate_three_year": strategy["candidate_three_year"],
                 "spec": strategy["spec"],
+            },
+            "strategy_v3_state": strategy_v3_state,
+            "strategy_v3_error": strategy_v3_error,
+            "strategy_v3_summary": None
+            if strategy_v3 is None
+            else {
+                "strategy_id": strategy_v3["strategy_id"],
+                "research_status": strategy_v3["research_status"],
+                "artifact_sha256": strategy_v3["artifact_sha256"],
+                "candidate": next(
+                    metric for metric in strategy_v3["metrics"] if metric["role"] == "candidate"
+                ),
+                "selection": strategy_v3["selection"],
+                "update_readiness": strategy_v3["update_readiness"],
+                "synthetic_put": strategy_v3["synthetic_put"],
             },
             "evidence": evidence,
             "recent_agent_sessions": agent_sessions,
@@ -204,6 +235,15 @@ def create_app(
             return load_strategy_v21_artifact(request.app.state.research_artifact)
         except FileNotFoundError as error:
             raise HTTPException(status_code=404, detail=str(error)) from error
+
+    @api.get("/strategy/v3_1")
+    def strategy_v31(request: Request) -> dict[str, object]:
+        try:
+            return load_strategy_v31_artifact(request.app.state.strategy_v3_artifact)
+        except FileNotFoundError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from error
+        except EvidenceStateError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
 
     @api.get("/strategy/v2_1/paths/{path_name}")
     def strategy_path(path_name: str, request: Request) -> dict[str, object]:

@@ -199,6 +199,24 @@ def test_backtest_requires_complete_cross_section_for_every_session(bars) -> Non
         DailyEventBacktester().run(incomplete, lambda _: hold(), expected_symbols=EXPECTED_SYMBOLS)
 
 
+def test_backtest_can_opt_into_causal_sparse_equity_listing_history(bars) -> None:
+    sparse = bars[~((bars["session"] == "2026-01-02") & (bars["symbol"] == "MSFT"))]
+
+    result = DailyEventBacktester(
+        slippage_bps=Decimal("0"),
+        commission_per_share=Decimal("0"),
+        commission_minimum=Decimal("0"),
+    ).run(
+        sparse,
+        lambda _: rebalance({"MSFT": Decimal("0.50")}),
+        expected_symbols=EXPECTED_SYMBOLS,
+        allow_partial_symbols=("MSFT",),
+    )
+
+    assert not result.equity_curve.empty
+    assert result.equity_curve.iloc[0]["target_gross_exposure"] == 0.5
+
+
 def test_backtest_rejects_history_unavailable_at_the_execution_open(bars) -> None:
     future = bars.copy()
     affected = (future["session"] == "2026-01-05") & (future["symbol"] == "AAPL")

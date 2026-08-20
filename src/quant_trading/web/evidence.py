@@ -7,7 +7,9 @@ import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..config import Settings
 from ..data.catalog import LocalDataCatalog
@@ -15,10 +17,168 @@ from ..ledger import REQUIRED_TABLES, SCHEMA_VERSION
 from ..strategy.v2 import DiversifiedRiskSpec, universe_symbols
 
 DEFAULT_V21_ARTIFACT = Path("data/strategy-v2-research-v2-1.json")
+DEFAULT_V31_ARTIFACT = Path("data/strategy-v3-1-dynamic.json")
 
 
 class EvidenceStateError(RuntimeError):
     """Raised when an existing evidence store cannot be trusted or interpreted."""
+
+
+class _V31Model(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class _V31Metric(_V31Model):
+    label: str = Field(min_length=1)
+    role: Literal["candidate", "benchmark", "scenario_control"]
+    sessions: int = Field(gt=0)
+    net_return: float
+    cagr: float
+    sharpe: float
+    sortino: float
+    max_drawdown: float
+    qqq_correlation: float
+    qqq_beta: float
+    information_ratio_vs_qqq: float
+    turnover: float = Field(ge=0)
+    transaction_costs: float = Field(ge=0)
+
+
+class _V31SelectionSnapshot(_V31Model):
+    decision_session: str = Field(min_length=10)
+    execution_session: str = Field(min_length=10)
+    decision_cutoff: str = Field(min_length=10)
+    effective_regime: Literal["risk_on", "neutral", "risk_off", "crisis"]
+    candidate_count: int = Field(ge=0)
+    eligible_count: int = Field(ge=0)
+    selected_count: int = Field(ge=0)
+    selection_shortfall: bool
+    eligible_core_symbols: list[str]
+    selected_core_symbols: list[str]
+    transition_core_symbols: list[str]
+    target_core_symbols: list[str]
+    rejected_history: int = Field(ge=0)
+    rejected_price: int = Field(ge=0)
+    rejected_liquidity: int = Field(ge=0)
+    rejected_membership: int = Field(ge=0)
+    membership_uncovered: int = Field(ge=0)
+    membership_mode: str = Field(min_length=1)
+    availability_mode: str = Field(min_length=1)
+    gross: float = Field(ge=0)
+    gross_limit: float = Field(ge=0)
+    turnover: float = Field(ge=0)
+    turnover_limit: float = Field(ge=0)
+    target_delta_turnover: float = Field(ge=0)
+    target_delta_limit: float = Field(ge=0)
+    forced_derisk_turnover: float = Field(ge=0)
+
+
+class _V31Selection(_V31Model):
+    latest: _V31SelectionSnapshot
+    recent: list[_V31SelectionSnapshot] = Field(min_length=1)
+    shortfall_decisions: int = Field(ge=0)
+    hard_cap_breaches: int = Field(ge=0)
+
+
+class _V31Synthetic(_V31Model):
+    enabled: Literal[False]
+    constructed_in_default_path: Literal[False]
+    promotion_eligible: Literal[False]
+    limitation: str = Field(min_length=1)
+
+
+class _V31Universe(_V31Model):
+    policy: str = Field(min_length=1)
+    candidate_symbols: list[str] = Field(min_length=1)
+    candidate_count: int = Field(gt=0)
+    membership_mode: str = Field(min_length=1)
+    membership_sha256: str | None
+    survivorship_bias_removed: bool
+    selection_rules: dict[str, float | int]
+
+
+class _V31Gate(_V31Model):
+    id: str = Field(min_length=1)
+    label: str = Field(min_length=1)
+    passed: bool
+    detail: str = Field(min_length=1)
+
+
+class _V31Readiness(_V31Model):
+    status: Literal["research_only"]
+    next_gate: str | None
+    all_gates_passed: Literal[False]
+    auto_promote: Literal[False]
+    historical_result_eligible_for_promotion: Literal[False]
+    gates: list[_V31Gate] = Field(min_length=5)
+
+
+class _V31Audit(_V31Model):
+    decision: str = Field(min_length=1)
+    fixed_findings: list[str] = Field(min_length=1)
+    open_limits: list[str]
+
+
+class _V31Spec(_V31Model):
+    top_n: int = Field(gt=0)
+    buffer_keep: int = Field(gt=0)
+    max_single_name: float = Field(gt=0, le=1)
+    turnover_cap: float = Field(gt=0, le=2)
+    rebalance_weekdays: list[int] | tuple[int, ...]
+    monthly_cadence: bool
+    regime_budgets: dict[str, tuple[float, float, float, float]]
+
+
+class _V31Artifact(_V31Model):
+    schema_version: Literal[2]
+    generated_at_utc: str = Field(min_length=10)
+    strategy_id: str = Field(min_length=1)
+    research_status: Literal["research_challenger"]
+    fingerprint: str = Field(min_length=16)
+    catalog: str = Field(min_length=1)
+    catalog_sha256: str = Field(min_length=64, max_length=64)
+    universe_sha256: str = Field(min_length=64, max_length=64)
+    code_hashes: dict[str, str]
+    synthetic_put: _V31Synthetic
+    universe: _V31Universe
+    selection: _V31Selection
+    update_readiness: _V31Readiness
+    audit: _V31Audit
+    spec: _V31Spec
+    metrics: list[_V31Metric] = Field(min_length=3)
+
+    @model_validator(mode="after")
+    def validate_contract(self) -> _V31Artifact:
+        labels = {metric.label for metric in self.metrics}
+        if len(labels) != len(self.metrics) or "qqq-100" not in labels:
+            raise ValueError("V3.1 artifact requires the qqq-100 comparator")
+        if sum(metric.role == "candidate" for metric in self.metrics) != 1:
+            raise ValueError("V3.1 artifact requires exactly one candidate metric")
+        required_hashes = {
+            "strategy_implementation_sha256",
+            "research_runner_sha256",
+            "backtest_engine_sha256",
+        }
+        if set(self.code_hashes) != required_hashes or any(len(value) != 64 for value in self.code_hashes.values()):
+            raise ValueError("V3.1 artifact code hashes are incomplete")
+        if self.universe.candidate_count != len(self.universe.candidate_symbols):
+            raise ValueError("V3.1 candidate count does not match candidate symbols")
+        if self.update_readiness.all_gates_passed != all(gate.passed for gate in self.update_readiness.gates):
+            raise ValueError("V3.1 readiness summary does not match its gates")
+        required_gates = {
+            "data",
+            "universe",
+            "preregistration",
+            "independent_anchor",
+            "evaluation",
+            "shadow",
+        }
+        if {gate.id for gate in self.update_readiness.gates} != required_gates:
+            raise ValueError("V3.1 readiness gates are incomplete")
+        anchor = next(gate for gate in self.update_readiness.gates if gate.id == "independent_anchor")
+        if anchor.passed:
+            raise ValueError("V3.1 local artifact cannot satisfy the independent anchor gate")
+        return self
 
 
 class EvidenceReader:
@@ -246,12 +406,30 @@ def load_strategy_v21_artifact(path: Path | None = None) -> dict[str, Any]:
     }
 
 
+def load_strategy_v31_artifact(path: Path | None = None) -> dict[str, Any]:
+    """Load a complete no-put V3.1 dashboard artifact without recomputing research."""
+
+    artifact_path = (path or DEFAULT_V31_ARTIFACT).expanduser()
+    if not artifact_path.exists():
+        raise FileNotFoundError(f"V3.1 research artifact not found: {artifact_path}")
+    try:
+        payload = json.loads(artifact_path.read_text(encoding="utf-8"))
+        validated = _V31Artifact.model_validate(payload)
+    except (json.JSONDecodeError, ValidationError) as error:
+        raise EvidenceStateError("V3.1 artifact failed the complete dashboard contract") from error
+    return {
+        **validated.model_dump(mode="json"),
+        "artifact_path": str(artifact_path),
+        "artifact_sha256": hashlib.sha256(artifact_path.read_bytes()).hexdigest(),
+    }
+
+
 def list_research_artifacts(data_path: Path) -> list[dict[str, object]]:
     root = data_path.expanduser()
     if not root.exists():
         return []
     artifacts: list[dict[str, object]] = []
-    for path in sorted(root.glob("strategy-v2-research*.json")):
+    for path in sorted(root.glob("strategy-v*.json")):
         raw = path.read_bytes()
         artifacts.append(
             {
@@ -269,7 +447,7 @@ def list_strategy_docs(docs_path: Path) -> list[dict[str, object]]:
     if not root.exists():
         return []
     docs: list[dict[str, object]] = []
-    for path in sorted(root.glob("STRATEGY_V2_*.md")):
+    for path in sorted(root.glob("STRATEGY_V*.md")):
         docs.append(
             {
                 "name": path.name,

@@ -1,9 +1,17 @@
 # Quant Trading
 
-> **Status — V2.1 research + local control plane:** deterministic research plans, verified local data
-> artifacts, Strategy V2.1 monthly diversified-risk freeze, explicit risk approvals, atomic
-> **dry-run intents only**, and a loopback dashboard with Codex/agent activity logs. Packaged
-> application code cannot submit Alpaca paper or real orders.
+> **Status — V3.1 research challenger + local control plane:** the current default research view is
+> a no-put, hard-capped, weekly dynamic selector. Its honest same-sample replay produces 17.3% CAGR
+> versus QQQ at 19.6%, so the decision remains **keep as challenger; do not promote**. The application
+> supports deterministic research evidence and dry-run intents only; it cannot submit Alpaca paper
+> or real orders.
+
+The V3.0 headline is superseded: most of its reported return came from a synthetic-put scenario
+without executable option-chain evidence, and its intended single-name cap was not hard. The audit,
+current results, and retrospective are in
+[`STRATEGY_V3_1_AUDIT_AND_DESIGN.md`](docs/STRATEGY_V3_1_AUDIT_AND_DESIGN.md),
+[`STRATEGY_V3_1_RESULTS.md`](docs/STRATEGY_V3_1_RESULTS.md), and
+[`STRATEGY_V3_1_RETROSPECTIVE.md`](docs/STRATEGY_V3_1_RETROSPECTIVE.md).
 
 The original prototype mixed time-leaking research, live factor fetches, direct broker HTTP execution,
 and a scheduler. V1.2 keeps those paths disabled and replaces the V1.1 draft's optional safety helpers
@@ -21,8 +29,9 @@ verified data artifact
 
 - **Content-addressed data:** catalog manifests record and verify both canonical logical-bar SHA-256
   and exact Parquet-byte SHA-256 on every load.
-- **Explicit frozen universe:** expected symbols come from the manifest or CLI, never from whichever
-  rows happen to exist on the latest session.
+- **Explicit universe provenance:** V1/V2 expected symbols come from a manifest or CLI. V3.1 selects
+  dynamically from catalog candidates and fails promotion when bitemporal constituent coverage is
+  missing or incomplete.
 - **Time-consistent replay:** backtests require a complete contiguous XNYS schedule and use the
   calendar-provided D-open timestamp with information visible through actual D-1.
 - **Execution evidence separation:** a research plan is not an execution approval. An
@@ -104,13 +113,15 @@ the date range must be a complete XNYS session sequence.
 The synthetic fixture validates clocks, costs, and failure behavior. It is not evidence of alpha.
 
 
-## Local V2.1 web control plane
+## Local research control plane
 
 The dashboard is a GitHub Primer-inspired React app served by FastAPI on loopback only. It shows:
 
-- Strategy V2.1 path metrics, promotion gates, uncertainty intervals, and sleeve attribution;
+- the V3.1 Strategy Lab decision, dynamic-universe funnel, regime budgets, update gates, and honest
+  no-put comparison;
+- the historical V2.1 trading summary and evidence views;
 - evidence ledger counts/run attempts (read-only);
-- verified catalog versions and frozen universe;
+- verified catalog versions and universe provenance;
 - research artifact hashes and strategy docs;
 - **Codex/agent session logs** for the LLM-driven research loop.
 
@@ -127,7 +138,7 @@ cd ..
 Run the control plane:
 
 ```bash
-.venv/bin/quant web --port 8000
+PYTHONPATH=src .venv/bin/python -m quant_trading.cli web --port 8000
 ```
 
 Open `http://127.0.0.1:8000`. Remote exposure through the VPS tunnel is out of scope.
@@ -135,17 +146,47 @@ Open `http://127.0.0.1:8000`. Remote exposure through the VPS tunnel is out of s
 Record agent activity from CLI:
 
 ```bash
-.venv/bin/quant agent-log open --title "Codex V2.1 investigation" --source codex
-.venv/bin/quant agent-log append --session-id <id> --event-type command --summary "Replayed research package" --artifact data/strategy-v2-research-v2-1.json
+.venv/bin/quant agent-log open --title "Codex V3.1 investigation" --source codex
+.venv/bin/quant agent-log append --session-id <id> --event-type command \
+  --summary "Replayed V3.1 research package" \
+  --artifact data/strategy-v3-1-dynamic.json
 .venv/bin/quant agent-log show --session-id <id>
 .venv/bin/quant agent-log close --session-id <id>
 ```
 
-Design notes live in `docs/WEB_CONTROL_PLANE_V2_1_PLAN.md`.
+The original control-plane design notes live in `docs/WEB_CONTROL_PLANE_V2_1_PLAN.md`; the current
+Strategy Lab contract is documented in `docs/STRATEGY_V3_1_AUDIT_AND_DESIGN.md`.
 
-### Strategy V2.1 research replay
+### Strategy V3.1 dynamic research replay
 
-`diversified-risk-v2.1` is the pruned research-only default: monthly rebalancing, inverse-volatility
+V3.1 chooses from catalog-provided equity candidates using causal history, price, liquidity,
+momentum, trend, and buffer rules. Single-name, sleeve, and gross budgets are hard constraints;
+required de-risking takes precedence over the scheduled target-delta limit. Missing capacity stays
+in cash. The canonical artifact never constructs the synthetic put.
+
+Build or refresh a research catalog from an explicit candidate CSV (`symbol` column):
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/v3/fetch_v3_data.py \
+  --equity-universe path/to/symbols.csv
+```
+
+Replay the canonical no-put challenger:
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/v3/run_v3_research.py \
+  --tag dynamic-pruned \
+  --out data/strategy-v3-1-dynamic.json
+```
+
+The default artifact is accepted by the API only when it is a canonical `research_challenger`, has
+zero hard/engine cap breaches, binds the current strategy/runner/backtest hashes, and keeps the
+independent-anchor promotion gate closed. Synthetic, legacy, cadence, hedge-scale, and cost controls
+are isolated as ablation artifacts and cannot overwrite the default result.
+
+### Historical Strategy V2.1 replay
+
+`diversified-risk-v2.1` is the previous pruned research freeze: monthly rebalancing, inverse-volatility
 sleeve sizing, and a lagged SPY risk scale on the frozen 25-symbol registry. Binary trend gating remains
 rejected and is not part of the candidate. The weekly V2.0 path is retained only as a cadence
 sensitivity sibling. Native VIX, futures, cash bonds, and options are not treated as stock-bar
@@ -234,8 +275,11 @@ persists no intents.
 
 ## Data and identity limitations
 
-- V1.2 uses a **frozen static ticker universe**. It does not claim survivorship-free membership,
-  bitemporal security identity, corporate-action mastery, or delisting coverage.
+- V1/V2 use a frozen static ticker universe. V3.1 has a dynamic selector and bitemporal membership
+  interface, but the current local catalog still lacks historical known-at constituent evidence and
+  therefore does not remove survivorship bias.
+- Reconstructed yfinance `available_at` timestamps are labeled assumed EOD, not provider-vintage
+  proof, and cannot satisfy the V3.1 promotion data gate.
 - The content digest proves the loaded artifact matches its manifest; it does not make a vendor's
   historical data economically complete.
 - Plan and approval IDs are V2 identities and intentionally differ from V1.1.
@@ -249,7 +293,7 @@ src/quant_trading/
   config.py              # dry-run-only risk policy
   data/                  # point-in-time validation and verified catalog
   research/              # contiguous XNYS D-1 -> D-open backtest
-  strategy/              # equal-weight and momentum shadow targets
+  strategy/              # V1/V2 targets and the V3.1 dynamic selector
   risk/                  # static and rounded-turnover controls
   execution/alpaca.py    # proposed trades and dry-run intents only
   domain.py              # immutable plan/approval/bundle evidence models
@@ -258,6 +302,7 @@ src/quant_trading/
 
 scripts/check_no_order_submission.py
 scripts/generate_backtest_evidence.py
+scripts/v3/              # V3.1 catalog builder, canonical runner, historical DL specification
 docs/SAFETY_CORE_V1_2_PLAN.md
 docs/RESEARCH_BASIS_V1_2.md
 docs/BACKTEST_EVIDENCE_V1_2.md
@@ -266,8 +311,10 @@ docs/API_REQUIREMENTS_AND_BUDGET.md
 
 ## Next gated stage
 
-The next stage is paper-account **read-only** snapshot/reconciliation replay. Paper submission,
-scheduling, paid data, cloud deployment, or real capital remain separate review gates.
+The next strategy experiment is exactly one externally time-anchored, preregistered monthly-cadence
+challenger on an untouched cost-stressed window, followed by at least 126 expected XNYS shadow
+sessions. It does not replace the weekly V3.1 default based on the already-viewed sample. Paper
+submission, scheduling, cloud deployment, or real capital remain separate review gates.
 
 ## License
 
